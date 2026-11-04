@@ -56,6 +56,8 @@ pub struct CaptureBuffer {
     samples: VecDeque<f32>,
     capacity: usize,
     dropped_samples: u64,
+    pushed_samples: u64,
+    nonzero_samples: u64,
 }
 
 impl CaptureBuffer {
@@ -68,10 +70,21 @@ impl CaptureBuffer {
             samples: VecDeque::with_capacity(capacity),
             capacity,
             dropped_samples: 0,
+            pushed_samples: 0,
+            nonzero_samples: 0,
         }
     }
 
     pub fn push_sample(&mut self, sample: f32) {
+        // Counted before the capacity check and never reset by a drain: these
+        // answer "did capture deliver anything, and did any of it carry
+        // signal?" for the whole session, which is how a macOS tap denied by
+        // TCC is told apart from a healthy one. A denied tap delivers samples
+        // that are exactly zero, so an exact comparison is the right test.
+        self.pushed_samples = self.pushed_samples.saturating_add(1);
+        if sample != 0.0 {
+            self.nonzero_samples = self.nonzero_samples.saturating_add(1);
+        }
         if self.capacity == 0 {
             self.dropped_samples += 1;
             return;
@@ -109,6 +122,17 @@ impl CaptureBuffer {
 
     pub fn dropped_samples(&self) -> u64 {
         self.dropped_samples
+    }
+
+    /// Every sample capture has pushed this session, including ones later
+    /// dropped or drained.
+    pub fn pushed_samples(&self) -> u64 {
+        self.pushed_samples
+    }
+
+    /// How many of those samples were not exactly zero.
+    pub fn nonzero_samples(&self) -> u64 {
+        self.nonzero_samples
     }
 
     pub fn set_capacity(&mut self, capacity: usize) {
@@ -194,6 +218,9 @@ pub fn sort_devices_by_priority(mut devices: Vec<AudioDevice>) -> Vec<AudioDevic
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire;
+
+#[cfg(target_os = "macos")]
+pub mod macos_tap;
 
 #[cfg(feature = "cpal")]
 pub mod cpal;
@@ -307,6 +334,35 @@ mod tests {
         assert_eq!(samples, vec![2.0, 3.0, 4.0]);
         assert_eq!(dropped, 1);
         assert_eq!(buffer.dropped_samples(), 0);
+    }
+
+    #[test]
+    fn capture_buffer_counts_every_pushed_sample_past_a_drain() {
+        let mut buffer = CaptureBuffer::with_capacity(2);
+        buffer.extend_samples([0.0, 0.5, 0.0, 0.0]);
+        buffer.drain_all();
+        buffer.extend_samples([0.0]);
+
+        assert_eq!(buffer.pushed_samples(), 5);
+        assert_eq!(buffer.nonzero_samples(), 1);
+    }
+
+    #[test]
+    fn capture_buffer_reports_digital_silence_as_no_nonzero_samples() {
+        let mut buffer = CaptureBuffer::with_capacity(4);
+        buffer.extend_samples([0.0; 4]);
+
+        assert_eq!(buffer.pushed_samples(), 4);
+        assert_eq!(buffer.nonzero_samples(), 0);
+    }
+
+    #[test]
+    fn capture_buffer_counts_samples_it_cannot_store() {
+        let mut buffer = CaptureBuffer::with_capacity(0);
+        buffer.extend_samples([0.0, -0.25]);
+
+        assert_eq!(buffer.pushed_samples(), 2);
+        assert_eq!(buffer.nonzero_samples(), 1);
     }
 
     #[test]

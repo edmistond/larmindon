@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::audio_capture::macos_tap;
 use crate::audio_capture::{
     AudioCapture, AudioDevice, AudioStream, AudioStreamMetadata, CaptureBuffer, DeviceType,
     StartedAudioStream,
@@ -129,6 +131,18 @@ impl AudioCapture for CpalBackend {
             .map_err(|e| format!("Failed to get device name: {}", e))?;
         println!("CPAL: Using device: {}", device_name);
 
+        // An output device is read through a Core Audio process tap, which
+        // macOS denies silently: the stream builds, plays, and delivers nothing
+        // but zeros. Refuse up front when the denial is already certain from
+        // this process's own bundle, rather than start a session that can only
+        // ever transcribe silence.
+        #[cfg(target_os = "macos")]
+        if is_output_device {
+            if let Some(blocker) = macos_tap::tap_permission_blocker() {
+                return Err(macos_tap::permission_error(&device_name, &blocker).into());
+            }
+        }
+
         let config = device
             .default_input_config()
             .or_else(|_| device.default_output_config())
@@ -218,7 +232,7 @@ fn device_name_matches(device: &Device, raw_name: &str) -> bool {
 #[cfg(target_os = "macos")]
 fn macos_system_audio_error(device_name: &str, err: impl std::fmt::Display) -> Box<dyn Error> {
     format!(
-        "Failed to start macOS system audio capture for '{}': {}. Native output capture requires macOS 14.6 or newer and System Audio Recording permission.",
+        "Failed to start macOS system audio capture for '{}': {}. Native output capture requires macOS 14.6 or newer, and permission under Privacy & Security → Screen & System Audio Recording.",
         device_name, err
     )
     .into()

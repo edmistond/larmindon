@@ -304,6 +304,27 @@ impl<E: EngineEventSink> AudioEngine<E> {
         }
         let needs_resample = input_rate != ASR_SAMPLE_RATE;
 
+        // A macOS output device is captured through a Core Audio process tap,
+        // and a tap denied by TCC delivers zeros instead of an error. The
+        // pre-flight check in the cpal backend catches the case that is certain
+        // in advance; this catches the rest, where permission was simply never
+        // granted to an otherwise correctly bundled app.
+        #[cfg(target_os = "macos")]
+        if device_info
+            .as_ref()
+            .is_some_and(|d| d.device_type == audio_capture::DeviceType::Monitor)
+        {
+            Self::spawn_silent_monitor_watchdog(
+                self.event_sink.clone(),
+                Arc::clone(&buffer),
+                Arc::clone(&capture_stop_flag),
+                device_info
+                    .as_ref()
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default(),
+            );
+        }
+
         println!(
             "Audio config: {} Hz, {} channel(s), {} (resample: {})",
             input_rate, stream.metadata.channels, stream.metadata.sample_format, needs_resample
@@ -400,6 +421,48 @@ impl<E: EngineEventSink> AudioEngine<E> {
         }
 
         Ok(())
+    }
+
+    /// Warns once if a monitor source produced nothing but digital silence over
+    /// its first few seconds.
+    ///
+    /// A warning rather than an error: silence also means "nothing is playing to
+    /// that output yet", which is an ordinary way to begin a session, so this
+    /// must not stop one.
+    #[cfg(target_os = "macos")]
+    fn spawn_silent_monitor_watchdog(
+        event_sink: E,
+        buffer: Arc<Mutex<CaptureBuffer>>,
+        capture_stop_flag: Arc<AtomicBool>,
+        device_name: String,
+    ) {
+        use crate::audio_capture::macos_tap;
+
+        thread::spawn(move || {
+            // Polled rather than slept through, so stopping inside the grace
+            // window never leaves a warning to land after the session is gone.
+            let deadline = Instant::now() + Duration::from_millis(macos_tap::SILENT_TAP_GRACE_MS);
+            while Instant::now() < deadline {
+                if capture_stop_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+
+            let Ok(guard) = buffer.lock() else { return };
+            let (pushed, nonzero) = (guard.pushed_samples(), guard.nonzero_samples());
+            drop(guard);
+
+            // No samples at all is a dead stream, not a muted one, and says
+            // nothing about permission.
+            if pushed == 0 || nonzero > 0 || capture_stop_flag.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let message = macos_tap::silent_tap_warning(&device_name);
+            eprintln!("[audio] {message}");
+            event_sink.on_status(StatusLevel::Warn, message);
+        });
     }
 
     fn stop_active_session(&mut self) {
