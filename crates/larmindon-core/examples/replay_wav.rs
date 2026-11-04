@@ -208,6 +208,7 @@ impl AudioCapture for FakeCapture {
                 sample_rate: rate,
                 channels: 1,
                 sample_format: "f32".to_string(),
+                uses_system_audio_tap: false,
             },
         })
     }

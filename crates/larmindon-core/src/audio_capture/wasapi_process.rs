@@ -123,6 +123,7 @@ impl AudioCapture for WasapiProcessBackend {
                 sample_rate: CAPTURE_SAMPLE_RATE,
                 channels: 1, // we downmix to mono before pushing into the buffer
                 sample_format: "F32".to_string(),
+                uses_system_audio_tap: false,
             },
         })
     }

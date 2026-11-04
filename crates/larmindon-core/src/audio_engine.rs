@@ -304,16 +304,15 @@ impl<E: EngineEventSink> AudioEngine<E> {
         }
         let needs_resample = input_rate != ASR_SAMPLE_RATE;
 
-        // A macOS output device is captured through a Core Audio process tap,
-        // and a tap denied by TCC delivers zeros instead of an error. The
+        // A tap denied by TCC delivers zeros instead of an error. The
         // pre-flight check in the cpal backend catches the case that is certain
         // in advance; this catches the rest, where permission was simply never
-        // granted to an otherwise correctly bundled app.
+        // granted to an otherwise correctly bundled app. Gated on the stream
+        // actually using a tap, so an output device captured directly — a
+        // virtual loopback driver that also exposes inputs — is never accused
+        // of a permission problem it cannot have.
         #[cfg(target_os = "macos")]
-        if device_info
-            .as_ref()
-            .is_some_and(|d| d.device_type == audio_capture::DeviceType::Monitor)
-        {
+        if stream.metadata.uses_system_audio_tap {
             Self::spawn_silent_monitor_watchdog(
                 self.event_sink.clone(),
                 Arc::clone(&buffer),

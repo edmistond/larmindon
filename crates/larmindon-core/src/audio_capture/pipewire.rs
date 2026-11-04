@@ -102,6 +102,7 @@ impl AudioCapture for PipewireBackend {
                 sample_rate: 48000,
                 channels: 1,
                 sample_format: "F32LE".to_string(),
+                uses_system_audio_tap: false,
             },
         })
     }

@@ -39,7 +39,7 @@ impl AudioCapture for CpalBackend {
                 if !raw_name.is_empty() {
                     devices.push(AudioDevice {
                         id: cpal_device_id(DeviceType::Input, &raw_name),
-                        name: format!("[in] {}", raw_name),
+                        name: cpal_display_name(DeviceType::Input, &raw_name),
                         device_type: DeviceType::Input,
                         is_default: default_input_name.as_deref() == Some(&raw_name),
                         application_name: None,
@@ -65,7 +65,7 @@ impl AudioCapture for CpalBackend {
                 if !raw_name.is_empty() {
                     devices.push(AudioDevice {
                         id: cpal_device_id(DeviceType::Monitor, &raw_name),
-                        name: format!("[out] {}", raw_name),
+                        name: cpal_display_name(DeviceType::Monitor, &raw_name),
                         device_type: DeviceType::Monitor,
                         is_default: cfg!(target_os = "macos")
                             && default_output_name.as_deref() == Some(&raw_name),
@@ -131,15 +131,25 @@ impl AudioCapture for CpalBackend {
             .map_err(|e| format!("Failed to get device name: {}", e))?;
         println!("CPAL: Using device: {}", device_name);
 
-        // An output device is read through a Core Audio process tap, which
-        // macOS denies silently: the stream builds, plays, and delivers nothing
-        // but zeros. Refuse up front when the denial is already certain from
-        // this process's own bundle, rather than start a session that can only
-        // ever transcribe silence.
+        // Only an output device with no input streams of its own goes through a
+        // Core Audio process tap, which macOS denies silently: the stream
+        // builds, plays, and delivers nothing but zeros. Refuse up front when
+        // the denial is already certain from this process's own bundle, rather
+        // than start a session that can only ever transcribe silence.
+        //
+        // A virtual loopback driver listed as an output usually also exposes
+        // input streams, and cpal captures those directly — no tap, no
+        // permission, nothing to refuse.
         #[cfg(target_os = "macos")]
-        if is_output_device {
+        let uses_system_audio_tap = is_output_device && !device_has_input_streams(&device);
+        #[cfg(not(target_os = "macos"))]
+        let uses_system_audio_tap = false;
+
+        #[cfg(target_os = "macos")]
+        if uses_system_audio_tap {
             if let Some(blocker) = macos_tap::tap_permission_blocker() {
-                return Err(macos_tap::permission_error(&device_name, &blocker).into());
+                let display_name = cpal_display_name(DeviceType::Monitor, &device_name);
+                return Err(macos_tap::permission_error(&display_name, &blocker).into());
             }
         }
 
@@ -160,6 +170,7 @@ impl AudioCapture for CpalBackend {
             sample_rate: stream_config.sample_rate as usize,
             channels,
             sample_format: format!("{:?}", sample_format),
+            uses_system_audio_tap,
         };
         let stream = match build_stream(&device, &stream_config, sample_format, channels, buffer) {
             Ok(stream) => stream,
@@ -198,6 +209,27 @@ fn cpal_device_id(device_type: DeviceType, raw_name: &str) -> String {
         DeviceType::Monitor => format!("{}{}", OUTPUT_DEVICE_ID_PREFIX, raw_name),
         DeviceType::Application => raw_name.to_string(),
     }
+}
+
+/// The label shown in the source picker. Shared with the macOS permission
+/// error, so a refusal names the device the way the user picked it.
+fn cpal_display_name(device_type: DeviceType, raw_name: &str) -> String {
+    match device_type {
+        DeviceType::Input => format!("[in] {}", raw_name),
+        DeviceType::Monitor => format!("[out] {}", raw_name),
+        DeviceType::Application => raw_name.to_string(),
+    }
+}
+
+/// Whether the device exposes input streams of its own, mirroring the test
+/// cpal's CoreAudio backend uses to decide between capturing a device directly
+/// and building a process tap over its output.
+#[cfg(target_os = "macos")]
+fn device_has_input_streams(device: &Device) -> bool {
+    device
+        .supported_input_configs()
+        .map(|mut configs| configs.next().is_some())
+        .unwrap_or(false)
 }
 
 fn parse_cpal_device_id(id: &str) -> Option<(DeviceType, &str)> {
@@ -360,6 +392,22 @@ mod tests {
         assert_eq!(
             cpal_device_id(DeviceType::Monitor, raw_name),
             "output:L-Phonak hearing aid"
+        );
+    }
+
+    #[test]
+    fn cpal_display_names_match_the_picker_labels() {
+        assert_eq!(
+            cpal_display_name(DeviceType::Input, "MacBook Pro Microphone"),
+            "[in] MacBook Pro Microphone"
+        );
+        assert_eq!(
+            cpal_display_name(DeviceType::Monitor, "MacBook Pro Speakers"),
+            "[out] MacBook Pro Speakers"
+        );
+        assert_eq!(
+            cpal_display_name(DeviceType::Application, "Firefox"),
+            "Firefox"
         );
     }
 

@@ -44,6 +44,16 @@ pub struct AudioStreamMetadata {
     pub sample_rate: usize,
     pub channels: usize,
     pub sample_format: String,
+    /// True only for the macOS Core Audio process tap path: an output device
+    /// with no input streams of its own, read through a tap plus a private
+    /// aggregate device.
+    ///
+    /// Worth distinguishing from "the source is a monitor", because a denial of
+    /// that tap is indistinguishable from silence (see
+    /// [`macos_tap`](macos_tap)) while an output device that also exposes input
+    /// streams — a virtual loopback driver, say — is captured directly and
+    /// needs no permission at all.
+    pub uses_system_audio_tap: bool,
 }
 
 pub struct StartedAudioStream {
