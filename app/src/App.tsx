@@ -66,6 +66,7 @@ function App() {
   const [selectedDevice, setSelectedDevice] = useState<string>("");
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   // The store lives in a ref and renders are coalesced to one per frame, for
   // the same reason the audio meter bypasses React: a revising backend can emit
   // far faster than the display needs.
@@ -136,11 +137,23 @@ function App() {
       "transcription-error",
       (event) => {
         setError(event.payload.text);
+        setNotice("");
         setIsRunning(false);
         // A fatal ends the session, so the pinned provider has to clear here
         // too, or the label goes on claiming a remote session is live.
         setRunningProvider(null);
         resetAudioMeter();
+      }
+    );
+
+    // Non-fatal engine notices. The session is still running, so these render
+    // apart from the error line rather than replacing it — a denied macOS
+    // system-audio tap arrives here, and it looks healthy from every other
+    // angle.
+    const unlistenStatus = listen<{ level: string; text: string }>(
+      "engine-status",
+      (event) => {
+        setNotice(event.payload.level === "warn" ? event.payload.text : "");
       }
     );
 
@@ -200,6 +213,7 @@ function App() {
     return () => {
       unlistenTranscription.then((fn) => fn());
       unlistenError.then((fn) => fn());
+      unlistenStatus.then((fn) => fn());
       unlistenDevicesChanged.then((fn) => fn());
       unlistenSourceSwitched.then((fn) => fn());
       unlistenClearTranscript.then((fn) => fn());
@@ -411,6 +425,7 @@ function App() {
 
   async function handleStart() {
     setError("");
+    setNotice("");
     // A new session follows the live text by default, whatever the last one was
     // left scrolled to.
     stickToBottomRef.current = true;
@@ -433,6 +448,7 @@ function App() {
     try {
       await invoke("stop_transcription");
       setIsRunning(false);
+      setNotice("");
       setRunningProvider(null);
       resetAudioMeter();
     } catch (e) {
@@ -537,6 +553,7 @@ function App() {
       </div>
 
       {error && <p className="error">{error}</p>}
+      {notice && <p className="notice">{notice}</p>}
 
       <div
         className="transcript"

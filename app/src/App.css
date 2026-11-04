@@ -25,6 +25,8 @@ html, body {
     --color-accent-red: #d32f2f;
     --color-accent-red-hover: #b71c1c;
     --color-error: #ef5350;
+    /* Non-fatal notices. Amber, not red: the session is still running. */
+    --color-warning: #f0a83c;
     /* Provider affordance. Amber, not red: streaming to a third party is a
        normal working state that must be noticeable, not an error. */
     --color-provider-local: #7ee081;
@@ -63,6 +65,7 @@ html, body {
     --color-accent-red: #f44336;
     --color-accent-red-hover: #d32f2f;
     --color-error: #d32f2f;
+    --color-warning: #8a5a06;
     /* Darkened for contrast against the light surface. */
     --color-provider-local: #1d7a35;
     --color-provider-remote: #8a5a06;
@@ -175,6 +178,12 @@ button {
 
 .error {
     color: var(--color-error);
+    margin: 0 0 0.5rem 0;
+    font-size: 0.9em;
+}
+
+.notice {
+    color: var(--color-warning);
     margin: 0 0 0.5rem 0;
     font-size: 0.9em;
 }

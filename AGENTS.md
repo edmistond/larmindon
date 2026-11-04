@@ -110,7 +110,7 @@ provider available at compile time.
 
 ## Platform Gotchas
 
-- **macOS**: Uses CPAL/CoreAudio output monitors for native system audio capture on macOS 14.6+; BlackHole/Loopback remain useful fallbacks for older macOS versions or custom routing.
+- **macOS**: Uses CPAL/CoreAudio output monitors for native system audio capture on macOS 14.6+; BlackHole/Loopback remain useful fallbacks for older macOS versions or custom routing. Since macOS 15 the tap is gated by `kTCCServiceAudioCapture`, which is only grantable to an app bundle declaring `NSAudioCaptureUsageDescription`. **`tauri dev` therefore cannot capture output devices** (the request is attributed to the launching terminal), and a *denied* tap delivers all-zero samples rather than an error. `larmindon-core/src/audio_capture/macos_tap.rs` holds the pre-flight check and the silence watchdog's messages; see README "Platform notes → macOS".
 - **Linux**: Uses PipeWire by default; falls back to CPAL with `LARMINDON_AUDIO_BACKEND=cpal`.
 
 ## Architecture Quick Reference

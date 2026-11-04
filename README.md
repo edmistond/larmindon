@@ -262,9 +262,16 @@ Nemotron's streaming decoder can occasionally get "stuck" and produce consecutiv
 
 ### macOS
 
-On macOS 14.6 or newer, Larmindon can capture system audio directly through CPAL's CoreAudio process-tap loopback support. Output devices appear in the source dropdown as `[out] ...` targets, and the current default output is preferred when choosing a default source. macOS will prompt for System Audio Recording permission the first time this path is used.
+On macOS 14.6 or newer, Larmindon can capture system audio directly through CPAL's CoreAudio process-tap loopback support. Output devices appear in the source dropdown as `[out] ...` targets, and the current default output is preferred when choosing a default source.
 
-Virtual audio device software is no longer required on supported macOS versions. If native output capture is unavailable, permission is denied, or you need custom routing, third-party virtual devices such as [BlackHole](https://existential.audio/blackhole/) or [Loopback](https://rogueamoeba.com/loopback/) can still be selected as input devices.
+**Output capture needs a bundled build and a permission grant.** Since macOS 15, a Core Audio process tap is gated by the `kTCCServiceAudioCapture` privacy service, and the grant is only offered to an app bundle whose `Info.plist` declares `NSAudioCaptureUsageDescription` (`src-tauri/Info.plist` does). Two consequences:
+
+- A **`npm run tauri dev` build cannot capture output devices.** macOS attributes the request to the *responsible* process — the terminal that launched the dev binary — which declares no such key, so `tccd` refuses without prompting. Selecting an `[out] ...` source in a dev build fails with an explanatory error. Microphone inputs are unaffected, which is why dev builds otherwise work. Test output capture from `npm run tauri build` and launch the `.app`.
+- A **denied tap returns silence, not an error.** `AudioHardwareCreateProcessTap` succeeds, the private aggregate device is created, and the IOProc runs at the right rate and channel count delivering samples that are all exactly zero. Larmindon therefore warns (`engine-status`, shown under the controls) when a monitor source produces nothing but digital silence for its first few seconds. Grant permission under **Privacy & Security → Screen & System Audio Recording**.
+
+Because the bundle is ad-hoc/linker-signed with no Team ID, its code-signing identifier changes on every build, so the grant does not carry across rebuilds and has to be given again.
+
+Virtual audio device software is no longer required on supported macOS versions. If native output capture is unavailable, permission is denied, or you need custom routing, third-party virtual devices such as [BlackHole](https://existential.audio/blackhole/) or [Loopback](https://rogueamoeba.com/loopback/) can still be selected as input devices. Note that when a virtual device is your default output, a tap on the built-in speakers is legitimately silent — nothing is playing to them.
 
 ### Linux
 
