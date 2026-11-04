@@ -61,6 +61,30 @@ Things these goldens record, which are not bugs in the harness:
 - On the Spanish fixture, the question's opening word ("¿Alguien") is lost.
   The `¿` shows up on the exclamation that follows. The loss happens with
   `PUNCTUATION_RESET=0` too, so the punctuation reset is not the cause.
+  **No longer reproduces — see below.**
+
+## TODO: the Spanish 3.5 goldens are stale
+
+`golden_ml_spanish_es-ES.txt` and `golden_ml_spanish_auto.txt` still record the
+dropped word above, and the current code does not drop it. Checked 2026-11-04
+against `~/models/nemotron-3.5-asr`:
+
+```text
+golden: grados.   sabe si va a llover el fin de semana espero que no
+now:    grados.  Alguien sabe si va a llover el fin de semana, espero que no
+```
+
+23 emissions in the golden against 25 now. The word and a comma come back; the
+misplaced `¿` on the following exclamation is unchanged. So the gate flags the
+improvement as a regression, and these two goldens need re-capturing along with
+the bullet above. Nothing in `src/` is at fault — the two multilingual
+*baseline speech* fixtures pass, so the harness and engine are fine.
+
+Fixtures 1 and 2 fail on a machine that has only the 3.5 model, for the reason
+`--model` exists above: there is no English model to pin them to. That is not a
+stale golden, and `golden_baseline.txt` cannot be judged either way until an
+English model is installed. It does predate the parakeet-rs 0.3.8 / ort rc.13
+bump (`e06b946`), so it may need re-capturing too.
 
 ## The two-speaker fixtures
 
