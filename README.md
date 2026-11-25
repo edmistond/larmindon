@@ -8,7 +8,7 @@ A real-time captioning desktop app built with Tauri, React, and [parakeet-rs](ht
 
 ## How it works
 
-Larmindon captures audio from an input device, resamples it to 16kHz, and feeds it to the Nemotron streaming speech recognition model. Transcribed text appears in real time in a scrolling text area.
+Larmindon captures audio from an input device, resamples it to 16kHz, and feeds it to the Nemotron streaming speech recognition model (or, if you choose it in Preferences, the Soniox cloud API). Transcribed text appears in real time in a scrolling text area, labelled by speaker when diarization is available.
 
 The audio pipeline runs on a dedicated OS thread, communicating with the Tauri frontend via channels and events. Audio capture is abstracted behind an `AudioCapture` trait; CPAL is used on macOS/Windows, and PipeWire is the default on Linux (with CPAL as a fallback).
 
@@ -163,7 +163,12 @@ gates.
 
 ## Prerequisites
 
-- **Nemotron streaming model files** downloaded locally (set the model path via Preferences: Cmd/Ctrl+, or the ⚙️ button)
+- **Nemotron streaming model files** downloaded locally, unless you only use the Soniox cloud backend (which needs a Soniox API key instead). Download one of these folders from [altunenes/parakeet-rs](https://huggingface.co/altunenes/parakeet-rs) — you need `encoder.onnx`, `encoder.onnx.data`, `decoder_joint.onnx` and `tokenizer.model` — and set the model path via Preferences (Cmd/Ctrl+, or the ⚙️ button):
+  - [Nemotron English](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-speech-streaming-en-0.6b)
+  - [Nemotron 3.5 multilingual](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-3.5-asr-streaming-0.6b-onnx) (40 locales; pick one under Preferences → Nemotron → Language, or leave it on auto-detect)
+
+  parakeet-rs tells the two apart from the files, so switching models means changing the path.
+- **Diarization model** (optional, for speaker labels with either Nemotron model): [`nemotron3_diar_v3.onnx`](https://huggingface.co/altunenes/parakeet-rs/tree/main/nemotron-3-diarization) (Sortformer v3, ~380 MB), expected at `~/models/nemotron3_diar_v3.onnx` (Preferences → Nemotron → Diarization Model). Diarization is on by default; without the file, Nemotron runs without speaker labels.
 - Node.js and npm
 - Rust toolchain
 - Tauri v2 prerequisites ([see Tauri docs](https://v2.tauri.app/start/prerequisites/))

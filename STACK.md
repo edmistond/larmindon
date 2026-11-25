@@ -12,5 +12,6 @@
 
 ## Transcription
 
-- **parakeet-rs** — speech-to-text
+- **parakeet-rs** — local speech-to-text (Nemotron streaming ASR) and speaker diarization (Sortformer v3)
+- **Soniox** — optional cloud speech-to-text over the realtime WebSocket API (`tokio-tungstenite`)
 - **VAD** — based on silero-vad: voice activity detection (via ONNX Runtime / `ort` + `ndarray`)
