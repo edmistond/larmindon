@@ -1,7 +1,8 @@
 //! Soniox realtime WebSocket wire types.
 //!
-//! Endpoint: `wss://stt-rt.soniox.com/transcribe-websocket`. There is no
-//! header-based auth — the key travels in the first message.
+//! Endpoint: `wss://stt-rt.soniox.com/transcribe-websocket`. The key travels
+//! in the handshake's `Authorization: Bearer` header, never in a message;
+//! Soniox refuses key-in-first-message auth from 15 January 2027.
 //!
 //! Response frames have **no type discriminator**: transcripts, errors and the
 //! terminal message all share one shape and are told apart by which optional
@@ -22,7 +23,6 @@ pub const TOKEN_FIN: &str = "<fin>";
 /// (not `channels`) and `enable_speaker_diarization` (not `enable_diarization`).
 #[derive(Debug, Clone, Serialize)]
 pub struct StartRequest {
-    pub api_key: String,
     pub model: String,
     pub audio_format: String,
     pub sample_rate: u32,
@@ -36,14 +36,12 @@ pub struct StartRequest {
 
 impl StartRequest {
     pub fn new(
-        api_key: String,
         model: String,
         language_hints: Vec<String>,
         diarization: bool,
         endpoint_detection: bool,
     ) -> Self {
         Self {
-            api_key,
             model,
             audio_format: "pcm_s16le".to_string(),
             sample_rate: 16_000,
@@ -294,13 +292,7 @@ mod tests {
 
     #[test]
     fn start_request_uses_the_documented_field_names() {
-        let req = StartRequest::new(
-            "secret".to_string(),
-            "stt-rt-v5".to_string(),
-            vec!["en".to_string()],
-            true,
-            true,
-        );
+        let req = StartRequest::new("stt-rt-v6".to_string(), vec!["en".to_string()], true, true);
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains("\"num_channels\":1"));
         assert!(json.contains("\"enable_speaker_diarization\":true"));
@@ -308,5 +300,7 @@ mod tests {
         assert!(json.contains("\"sample_rate\":16000"));
         assert!(!json.contains("\"channels\":"));
         assert!(!json.contains("enable_diarization\""));
+        // The key belongs to the handshake; a start request must not carry one.
+        assert!(!json.contains("api_key"));
     }
 }

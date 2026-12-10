@@ -117,7 +117,7 @@ impl Default for Settings {
             agc_attack_ms: 20.0,
             agc_release_ms: 400.0,
             soniox_api_key: String::new(),
-            soniox_model: "stt-rt-v5".to_string(),
+            soniox_model: "stt-rt-v6".to_string(),
             soniox_language_hints: "en".to_string(),
             soniox_diarization: true,
             // Off by default. Measured on the two-speaker fixture: with it on,
@@ -612,7 +612,7 @@ mod tests {
     fn redacted_blanks_the_api_key_and_keeps_everything_else() {
         let s = Settings {
             soniox_api_key: "super-secret".to_string(),
-            soniox_model: "stt-rt-v5".to_string(),
+            soniox_model: "stt-rt-v6".to_string(),
             font_family: "Victor Mono".to_string(),
             ..Default::default()
         };
@@ -620,7 +620,7 @@ mod tests {
         let r = s.redacted();
 
         assert_eq!(r.soniox_api_key, "");
-        assert_eq!(r.soniox_model, "stt-rt-v5");
+        assert_eq!(r.soniox_model, "stt-rt-v6");
         assert_eq!(r.font_family, "Victor Mono");
         // The original is untouched.
         assert_eq!(s.soniox_api_key, "super-secret");
@@ -712,7 +712,7 @@ mod tests {
         let json = r#"{"model_path":"/m","chunk_ms":560,"theme_mode":"dark"}"#;
         let s: Settings = serde_json::from_str(json).unwrap();
         assert_eq!(s.asr_provider, "nemotron");
-        assert_eq!(s.soniox_model, "stt-rt-v5");
+        assert_eq!(s.soniox_model, "stt-rt-v6");
         assert_eq!(s.soniox_api_key, "");
         assert!(s.soniox_diarization);
     }

@@ -28,6 +28,10 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::protocol::{SonioxResponse, StartRequest, SONIOX_URL};
@@ -386,6 +390,25 @@ where
     ws.send(Message::binary(pcm)).await
 }
 
+/// Builds the WebSocket handshake, carrying the key as a bearer token.
+///
+/// Soniox authenticates the connection as it opens. A key that cannot be
+/// written as a header value can never work, so that is reported as permanent.
+fn handshake_request(api_key: &str) -> Result<Request, String> {
+    let mut request = SONIOX_URL
+        .into_client_request()
+        .map_err(|e| format!("Could not build the Soniox connection request: {e}"))?;
+    let mut bearer =
+        HeaderValue::from_str(&format!("Bearer {}", api_key.trim())).map_err(|_| {
+            "The Soniox API key contains characters that cannot be sent. Check it in Preferences."
+                .to_string()
+        })?;
+    // Keeps the key out of any `{:?}` of the request or its headers.
+    bearer.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, bearer);
+    Ok(request)
+}
+
 /// One connection, start to finish.
 async fn connect_and_run(
     config: &SonioxConfig,
@@ -394,9 +417,13 @@ async fn connect_and_run(
     queued: &Arc<AtomicUsize>,
     pending: &mut VecDeque<(Vec<u8>, usize)>,
 ) -> Outcome {
+    let request = match handshake_request(&config.api_key) {
+        Ok(request) => request,
+        Err(message) => return Outcome::Fatal(message),
+    };
     let mut ws = match tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async(SONIOX_URL),
+        tokio_tungstenite::connect_async(request),
     )
     .await
     {
@@ -415,9 +442,9 @@ async fn connect_and_run(
         Ok(Ok((ws, _response))) => ws,
     };
 
-    // Auth is the api_key field of this first frame; there is no header auth.
+    // The handshake already authenticated this connection; the start request
+    // carries session parameters only.
     let start = StartRequest::new(
-        config.api_key.clone(),
         config.model.clone(),
         config.language_hints.clone(),
         config.diarization,
@@ -651,7 +678,7 @@ mod tests {
     fn config_debug_never_prints_the_key() {
         let config = SonioxConfig {
             api_key: "super-secret".to_string(),
-            model: "stt-rt-v5".to_string(),
+            model: "stt-rt-v6".to_string(),
             language_hints: vec!["en".to_string()],
             diarization: true,
             endpoint_detection: true,
@@ -668,10 +695,30 @@ mod tests {
     }
 
     #[test]
+    fn handshake_carries_the_key_as_a_bearer_token() {
+        let request = handshake_request("  super-secret\n").expect("request builds");
+        let header = request
+            .headers()
+            .get(AUTHORIZATION)
+            .expect("authorization header present");
+        // Stray whitespace from a pasted key must not reach the wire.
+        assert_eq!(header.to_str().unwrap(), "Bearer super-secret");
+        assert!(header.is_sensitive());
+        assert!(!format!("{request:?}").contains("super-secret"));
+    }
+
+    #[test]
+    fn handshake_rejects_a_key_that_cannot_be_a_header_value() {
+        let message = handshake_request("bad\nkey").expect_err("must be rejected");
+        assert!(message.contains("API key"));
+        assert!(!message.contains("bad"));
+    }
+
+    #[test]
     fn connect_rejects_a_blank_key_without_spawning_a_thread() {
         let config = SonioxConfig {
             api_key: "   ".to_string(),
-            model: "stt-rt-v5".to_string(),
+            model: "stt-rt-v6".to_string(),
             language_hints: vec!["en".to_string()],
             diarization: true,
             endpoint_detection: true,
