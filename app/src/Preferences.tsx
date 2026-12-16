@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./Preferences.css";
@@ -81,22 +80,13 @@ function Preferences() {
   // Presence only. The value itself never reaches this window.
   const [hasApiKey, setHasApiKey] = useState(false);
 
+  // This window owns a draft. Directional autosaves broadcast the full
+  // saved settings, which must never replace edits in progress here.
   useEffect(() => {
     loadSettings();
     loadApiKeyPresence();
     loadLanguages();
     loadFonts();
-
-    // Listen for settings changes from other windows
-    const unlisten = listen<Settings>("settings-changed", async (event) => {
-      setSettings(event.payload);
-      localStorage.setItem('larmindon_settings', JSON.stringify(event.payload));
-      await applyTheme(event.payload.theme_mode);
-    });
-
-    return () => {
-      unlisten.then((fn) => fn());
-    };
   }, []);
 
   async function loadApiKeyPresence() {
@@ -147,8 +137,6 @@ function Preferences() {
     try {
       const s = await invoke<Settings>("get_settings");
       setSettings(s);
-      // Cache settings for immediate access on next load
-      localStorage.setItem('larmindon_settings', JSON.stringify(s));
       await applyTheme(s.theme_mode);
       setError("");
     } catch (e) {
@@ -163,16 +151,10 @@ function Preferences() {
     setSaved(false);
     try {
       await invoke("save_settings", { newSettings: settings });
-      // This window is the only place in the frontend that ever holds a key, so
-      // it is also the only place that has to strip one. Everything else is
-      // safe by construction: the backend redacts `get_settings` and
-      // `settings-changed`. Blanking it also restores the "keep the stored key"
-      // contract for the next save, and flips the field back to its placeholder.
-      const typedKey = settings.soniox_api_key.trim() !== "";
-      const mirrored = { ...settings, soniox_api_key: "" };
-      localStorage.setItem('larmindon_settings', JSON.stringify(mirrored));
-      setSettings(mirrored);
-      if (typedKey) {
+      // App.tsx caches the backend's redacted, merged settings. The draft
+      // can have an older directional block and must never enter that cache.
+      setSettings((s) => s && { ...s, soniox_api_key: "" });
+      if (settings.soniox_api_key.trim() !== "") {
         setHasApiKey(true);
       }
       await applyTheme(settings.theme_mode);

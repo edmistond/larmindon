@@ -271,19 +271,14 @@ fn save_settings(
     // The UI receives the key blanked, so an empty value means "keep the
     // stored one". This must happen before save(), which validates and would
     // otherwise both reject the blank key and persist it.
-    {
-        let current = current_settings.lock().map_err(|e| e.to_string())?;
-        if new_settings.soniox_api_key.is_empty() {
-            new_settings.soniox_api_key = current.soniox_api_key.clone();
-        }
-        // The Directional window owns this block and saves it on its own
-        // (`save_directional_settings`); a Preferences save, possibly from
-        // a copy loaded earlier, never changes it.
-        new_settings.directional = current.directional.clone();
-    }
-
-    new_settings.save()?;
     let mut settings = current_settings.lock().map_err(|e| e.to_string())?;
+    if new_settings.soniox_api_key.is_empty() {
+        new_settings.soniox_api_key = settings.soniox_api_key.clone();
+    }
+    // Serialize the merge and write with save_directional_settings so an
+    // autosave cannot slip between them and be overwritten by this draft.
+    new_settings.directional = settings.directional.clone();
+    new_settings.save()?;
     *settings = new_settings.clone();
     // Hot-reload settings into the active processing thread (if any).
     // Sends the merged copy, so the engine keeps a usable key.
