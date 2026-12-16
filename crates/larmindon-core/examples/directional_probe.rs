@@ -15,7 +15,11 @@
 //! whether separate side and rear cues are honest.
 //!
 //! The live meter redraws in place with ANSI escapes (Windows Terminal handles
-//! them). Pass `--plain` to print one line per refresh instead.
+//! them). Pass `--plain` to print one line per refresh instead, or `--quiet`
+//! for the summary only.
+//!
+//! `--csv PATH` writes every window's per-channel RMS and peak in dBFS, for
+//! tuning the cue logic offline. Levels only: no audio is written.
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
@@ -62,6 +66,8 @@ mod probe {
         device: Option<String>,
         seconds: Option<f64>,
         plain: bool,
+        quiet: bool,
+        csv: Option<std::path::PathBuf>,
     }
 
     fn parse_args() -> Result<Args, Box<dyn Error>> {
@@ -69,6 +75,8 @@ mod probe {
             device: None,
             seconds: None,
             plain: false,
+            quiet: false,
+            csv: None,
         };
         let raw: Vec<String> = std::env::args().skip(1).collect();
         let mut i = 0;
@@ -86,10 +94,18 @@ mod probe {
                     args.plain = true;
                     i += 1;
                 }
+                "--quiet" => {
+                    args.quiet = true;
+                    i += 1;
+                }
+                "--csv" => {
+                    args.csv = Some(raw.get(i + 1).ok_or("--csv needs a path")?.into());
+                    i += 2;
+                }
                 "--help" | "-h" => {
                     println!(
                         "usage: directional_probe [--device <index|default|id|name>] \
-                         [--seconds N] [--plain]"
+                         [--seconds N] [--plain | --quiet] [--csv PATH]"
                     );
                     std::process::exit(0);
                 }
@@ -181,6 +197,8 @@ mod probe {
         windows_since_draw: u64,
         /// RMS dBFS of every window, per channel, for the summary.
         history: Vec<Vec<f32>>,
+        /// Peak dBFS of every window, per channel, for `--csv`.
+        peak_history: Vec<Vec<f32>>,
         peak_max: Vec<f32>,
         windows: u64,
         discontinuities: u64,
@@ -202,6 +220,7 @@ mod probe {
                 let mut s = cb_shared.lock().unwrap();
                 s.display = vec![ChannelLevel::default(); format.channels];
                 s.history = vec![Vec::new(); format.channels];
+                s.peak_history = vec![Vec::new(); format.channels];
                 s.peak_max = vec![0.0; format.channels];
             }
             LoopbackEvent::Frames {
@@ -223,6 +242,7 @@ mod probe {
                         d.peak = d.peak.max(level.peak);
                         s.peak_max[ch] = s.peak_max[ch].max(level.peak);
                         s.history[ch].push(to_dbfs(level.rms));
+                        s.peak_history[ch].push(to_dbfs(level.peak));
                     }
                     s.windows += 1;
                     s.windows_since_draw += 1;
@@ -270,11 +290,13 @@ mod probe {
             let ended = {
                 let mut s = shared.lock().unwrap();
                 let lines = render(&labels, &s, started.elapsed());
-                if !args.plain && drawn_lines > 0 {
-                    print!("\x1b[{drawn_lines}A");
+                if !args.quiet {
+                    if !args.plain && drawn_lines > 0 {
+                        print!("\x1b[{drawn_lines}A");
+                    }
+                    draw(&lines, args.plain);
+                    drawn_lines = lines.len();
                 }
-                draw(&lines, args.plain);
-                drawn_lines = lines.len();
                 s.display
                     .iter_mut()
                     .for_each(|d| *d = ChannelLevel::default());
@@ -299,6 +321,10 @@ mod probe {
         }
         let s = shared.lock().unwrap();
         print_summary(&format.map, &labels, &s, started.elapsed());
+        if let Some(path) = &args.csv {
+            write_csv(path, &labels, &s)?;
+            println!("\nWrote {} windows to {}", s.windows, path.display());
+        }
         Ok(())
     }
 
@@ -348,6 +374,26 @@ mod probe {
         } else {
             format!("{db:6.1}")
         }
+    }
+
+    /// One row per 10 ms window: its start time, then RMS and peak dBFS for
+    /// every channel. Discontinuities reset the meter, so rows are contiguous
+    /// in delivered audio rather than wall-clock time.
+    fn write_csv(path: &std::path::Path, labels: &[String], s: &Shared) -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let header: Vec<String> = std::iter::once("t_ms".to_string())
+            .chain(labels.iter().map(|l| format!("{l}_rms")))
+            .chain(labels.iter().map(|l| format!("{l}_peak")))
+            .collect();
+        writeln!(out, "{}", header.join(","))?;
+        let rows = s.history.first().map_or(0, Vec::len);
+        for w in 0..rows {
+            let mut row = vec![(w as u32 * WINDOW_MS).to_string()];
+            row.extend(s.history.iter().map(|h| format!("{:.1}", h[w])));
+            row.extend(s.peak_history.iter().map(|h| format!("{:.1}", h[w])));
+            writeln!(out, "{}", row.join(","))?;
+        }
+        out.flush()
     }
 
     fn print_summary(map: &ChannelMap, labels: &[String], s: &Shared, elapsed: Duration) {
