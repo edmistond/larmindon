@@ -12,6 +12,7 @@
 //! thread or a sync command. Snapshots are sent from the capture thread with
 //! `emit_to`, so only the two windows that draw them receive them.
 
+use larmindon_core::directional_audio::delivery::{Snapshot, ZONE_COUNT};
 use larmindon_core::settings::{DirectionalSettings, Settings};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,12 +78,54 @@ struct TestPayload {
     active: bool,
 }
 
-/// Which windows want snapshots. Read on the capture thread, so plain atomics
-/// rather than asking the windows themselves.
+/// A hidden overlay keeps its webview. Clear it on hide and restore the
+/// latest snapshot on show, even if the preview kept capture running.
+#[derive(Default)]
+struct OverlayTarget {
+    visible: bool,
+    latest: Snapshot,
+}
+
+impl OverlayTarget {
+    fn set_visible(&mut self, visible: bool) -> Option<Snapshot> {
+        if self.visible == visible {
+            return None;
+        }
+        self.visible = visible;
+        Some(if visible {
+            self.latest
+        } else {
+            [0; ZONE_COUNT]
+        })
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn update(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
+        self.latest = snapshot;
+        self.visible.then_some(snapshot)
+    }
+}
+
+/// Keep overlay sends ordered with visibility changes. This lock is separate
+/// from Inner, which is held while the worker is joined.
 #[derive(Default)]
 struct Targets {
-    overlay: AtomicBool,
+    overlay: Mutex<OverlayTarget>,
     window: AtomicBool,
+}
+
+impl Targets {
+    fn update_overlay(
+        &self,
+        app: &AppHandle,
+        change: impl FnOnce(&mut OverlayTarget) -> Option<Snapshot>,
+    ) {
+        if let Ok(mut overlay) = self.overlay.lock() {
+            if let Some(snapshot) = change(&mut overlay) {
+                let _ = app.emit_to(CAPTION_OVERLAY_LABEL, CUES_EVENT, snapshot);
+            }
+        }
+    }
 }
 
 pub struct DirectionalState {
@@ -161,8 +204,7 @@ fn reconcile_with(app: &AppHandle, restart: bool, closing: Option<&str>) {
     };
     inner
         .targets
-        .overlay
-        .store(overlay_visible, Ordering::Relaxed);
+        .update_overlay(app, |overlay| overlay.set_visible(overlay_visible));
     inner.targets.window.store(window_open, Ordering::Relaxed);
 
     let wanted = settings.enabled && (overlay_visible || window_open);
@@ -230,9 +272,7 @@ fn start_or_stop(
     };
     let started = DirectionalWorker::start(&endpoint.id, tuning, move |event| match event {
         WorkerEvent::Cues(snapshot) => {
-            if targets.overlay.load(Ordering::Relaxed) {
-                let _ = handle.emit_to(CAPTION_OVERLAY_LABEL, CUES_EVENT, snapshot);
-            }
+            targets.update_overlay(&handle, |overlay| overlay.update(snapshot));
             if targets.window.load(Ordering::Relaxed) {
                 let _ = handle.emit_to(DIRECTIONAL_WINDOW_LABEL, CUES_EVENT, snapshot);
             }
@@ -467,4 +507,32 @@ pub async fn directional_test_border(app: AppHandle) {
         std::thread::sleep(STEP * 2);
         send([0; 7], false);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_clears_the_overlay_even_when_capture_stops_afterwards() {
+        let mut overlay = OverlayTarget::default();
+        let dark = [0; ZONE_COUNT];
+        assert_eq!(overlay.set_visible(true), Some(dark));
+        assert_eq!(overlay.update([9; ZONE_COUNT]), Some([9; ZONE_COUNT]));
+        assert_eq!(overlay.set_visible(false), Some(dark));
+        assert_eq!(overlay.update(dark), None);
+        assert_eq!(overlay.set_visible(true), Some(dark));
+    }
+
+    #[test]
+    fn showing_restores_only_the_latest_preview_snapshot() {
+        let mut overlay = OverlayTarget::default();
+        overlay.set_visible(true);
+        overlay.update([8; ZONE_COUNT]);
+        overlay.set_visible(false);
+        assert_eq!(overlay.update([2; ZONE_COUNT]), None);
+        assert_eq!(overlay.set_visible(false), None);
+        assert_eq!(overlay.set_visible(true), Some([2; ZONE_COUNT]));
+        assert_eq!(overlay.set_visible(true), None);
+    }
 }
