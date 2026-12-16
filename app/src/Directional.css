@@ -51,6 +51,7 @@
 
 .dir-slider-heading {
     display: flex;
+    align-items: center;
     justify-content: space-between;
 }
 
@@ -107,4 +108,79 @@
     transform: scaleX(0);
     transform-origin: left;
     will-change: transform;
+}
+
+.dir-section {
+    margin: 0.6rem 0 -0.3rem 0;
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.dir-slider-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.dir-reset {
+    width: 1.7em;
+    height: 1.7em;
+    padding: 0;
+    border-radius: 5px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.dir-reset:hover:not(:disabled) {
+    border-color: var(--color-border-hover);
+}
+
+.dir-reset:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.dir-colors {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.dir-swatch {
+    width: 1.9em;
+    height: 1.9em;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid var(--color-border);
+    cursor: pointer;
+}
+
+.dir-swatch[aria-pressed="true"] {
+    border-color: var(--color-text);
+    box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-text);
+}
+
+.dir-custom-color {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.85em;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+}
+
+.dir-custom-color input[type="color"] {
+    width: 2.2em;
+    height: 1.9em;
+    padding: 0;
+    border: 1px solid var(--color-border);
+    border-radius: 5px;
+    background: none;
+    cursor: pointer;
 }

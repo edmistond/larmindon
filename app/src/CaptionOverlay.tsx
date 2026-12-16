@@ -23,6 +23,7 @@ import "./CaptionOverlay.css";
 interface Settings {
   font_family: string;
   font_size_px: number;
+  directional?: { enabled: boolean; color?: string };
 }
 
 const OVERLAY_RENDER_INTERVAL_MS = 80;
@@ -82,8 +83,11 @@ function CaptionOverlay() {
   const captionTextRef = useRef<HTMLDivElement>(null);
   const captionViewportRef = useRef<HTMLDivElement>(null);
   const [interactive, setInteractive] = useState(true);
-  // Windows only; elsewhere the cue layer and its listeners never mount.
+  // Windows only, and only while enabled: otherwise the cue layer and its
+  // listeners never mount and the overlay renders exactly as without it.
   const [directionalSupported, setDirectionalSupported] = useState(false);
+  const [directionalEnabled, setDirectionalEnabled] = useState(false);
+  const [directionalColor, setDirectionalColor] = useState<string | undefined>();
   const [fontSettings, setFontSettings] = useState<Settings>({
     font_family: "",
     font_size_px: 0,
@@ -98,6 +102,8 @@ function CaptionOverlay() {
     if (cached) {
       try {
         const settings = JSON.parse(cached) as Settings;
+        setDirectionalEnabled(settings.directional?.enabled ?? false);
+        setDirectionalColor(settings.directional?.color);
         setFontSettings({
           font_family: settings.font_family,
           font_size_px: settings.font_size_px,
@@ -122,6 +128,8 @@ function CaptionOverlay() {
     });
 
     const unlistenSettings = listen<Settings>("settings-changed", (event) => {
+      setDirectionalEnabled(event.payload.directional?.enabled ?? false);
+      setDirectionalColor(event.payload.directional?.color);
       setFontSettings({
         font_family: event.payload.font_family,
         font_size_px: event.payload.font_size_px,
@@ -221,7 +229,7 @@ function CaptionOverlay() {
 
   return (
     <main className="overlay-shell" data-interactive={interactive}>
-      {directionalSupported && <DirectionalBorder />}
+      {directionalSupported && directionalEnabled && <DirectionalBorder color={directionalColor} />}
       {interactive && (
         <div className="overlay-toolbar" aria-label="Overlay placement controls">
           <button

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import "./DirectionalBorder.css";
 
@@ -16,6 +16,13 @@ export const ZONES = [
 /** Snapshot values run 0..STEPS. */
 const STEPS = 16;
 
+/** `#rrggbb` to the "r, g, b" the stylesheet's gradients take. */
+export function hexToRgbTriple(hex: string): string | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return null;
+  return m.slice(1).map((h) => parseInt(h, 16)).join(", ");
+}
+
 interface TestPayload {
   levels: number[];
   active: boolean;
@@ -30,7 +37,7 @@ interface TestPayload {
  * segments that changed, so a still border costs nothing and captions never
  * re-render for it. Test border snapshots take precedence while a test runs.
  */
-function DirectionalBorder() {
+function DirectionalBorder({ color }: { color?: string }) {
   const segments = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
@@ -76,8 +83,12 @@ function DirectionalBorder() {
     };
   }, []);
 
+  // Changing it repaints the segments once; it is not per-cue work.
+  const rgb = color ? hexToRgbTriple(color) : null;
+  const style = rgb ? ({ "--dir-color": rgb } as CSSProperties) : undefined;
+
   return (
-    <div className="dir-border" aria-hidden="true">
+    <div className="dir-border" aria-hidden="true" style={style}>
       {ZONES.map((zone, i) => (
         <div
           key={zone.key}

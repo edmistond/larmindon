@@ -1,26 +1,29 @@
 /*
  * Directional cue segments. Fixed geometry and static gradients: only
- * opacity and transform change at run time, both compositor-only, so cues
- * never move text or trigger layout.
+ * opacity and transform change at run time, so cues never move text or
+ * trigger layout.
+ *
+ * No `will-change`, and no clip of its own (the overlay shell already clips
+ * to its rounded corners). Both promote GPU layers; with them, the overlay's
+ * transparent WebView2 window showed an opaque grey block over the captions.
  *
  * Front speakers along the top, sides at mid-height on each side, back
  * speakers along the bottom.
  */
 .dir-border {
+    /* "r, g, b"; set from the colour setting on this element and inherited
+       by every segment. */
+    --dir-color: 255, 184, 48;
     position: absolute;
     inset: 0;
     z-index: 1;
     pointer-events: none;
-    overflow: hidden;
-    border-radius: inherit;
 }
 
 .dir-seg {
-    --dir-color: 255, 184, 48;
     --dir-thickness: 9px;
     position: absolute;
     opacity: 0;
-    will-change: opacity, transform;
 }
 
 .dir-seg-fl,
