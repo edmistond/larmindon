@@ -124,6 +124,19 @@ pub struct AsrCapabilities {
     pub activity_source: ActivitySource,
 }
 
+impl AsrCapabilities {
+    /// Whether the pipeline has to run Silero at all for this backend.
+    ///
+    /// The VAD earns its cost only when it gates the audio or drives the level
+    /// meter. A continuous backend that reports its own activity uses neither,
+    /// so running it there would spend a model inference per 32 ms frame on
+    /// decisions nobody reads. The only thing lost is the `vad_events`
+    /// diagnostics rows, which describe a VAD that backend never consults.
+    pub fn needs_local_vad(&self) -> bool {
+        self.audio_gating == AudioGating::VadGated || self.activity_source == ActivitySource::Vad
+    }
+}
+
 /// Monotonic segment ids, owned by the engine and shared across sessions and
 /// provider switches so an id is never reused while a stale segment carrying it
 /// could still be on screen.
@@ -263,5 +276,30 @@ pub fn create_backend(
         other => Err(AsrError::Fatal(format!(
             "Unknown transcription provider '{other}'"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(audio_gating: AudioGating, activity_source: ActivitySource) -> AsrCapabilities {
+        AsrCapabilities {
+            revises_output: false,
+            diarization: false,
+            audio_gating,
+            activity_source,
+        }
+    }
+
+    #[test]
+    fn local_vad_is_needed_when_it_gates_audio_or_drives_the_meter() {
+        let backend_activity = ActivitySource::Backend {
+            hold: Duration::from_secs(1),
+        };
+        assert!(caps(AudioGating::VadGated, ActivitySource::Vad).needs_local_vad());
+        assert!(caps(AudioGating::VadGated, backend_activity).needs_local_vad());
+        assert!(caps(AudioGating::Continuous, ActivitySource::Vad).needs_local_vad());
+        assert!(!caps(AudioGating::Continuous, backend_activity).needs_local_vad());
     }
 }

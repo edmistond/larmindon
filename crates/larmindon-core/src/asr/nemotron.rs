@@ -989,6 +989,7 @@ mod tests {
         assert!(!caps.diarization);
         assert_eq!(caps.audio_gating, AudioGating::VadGated);
         assert_eq!(caps.activity_source, ActivitySource::Vad);
+        assert!(caps.needs_local_vad());
     }
 
     #[test]

@@ -120,8 +120,10 @@ fn normalize_audio_level(rms: f32) -> f32 {
 }
 
 /// What the processing thread hands back so the engine can reuse the loaded
-/// models on the next session.
-type SessionModels = (Box<dyn AsrBackend>, VadProcessor);
+/// models on the next session. The VAD is optional because a backend that
+/// doesn't need one never loads it (see
+/// [`AsrCapabilities::needs_local_vad`](crate::asr::AsrCapabilities::needs_local_vad)).
+type SessionModels = (Box<dyn AsrBackend>, Option<VadProcessor>);
 
 pub enum Command {
     ListDevices {
@@ -487,7 +489,7 @@ impl<E: EngineEventSink> AudioEngine<E> {
                         println!("[diag] Processing thread joined — backend is not cacheable");
                         self.cached_backend_id = None;
                     }
-                    self.cached_vad = Some(vad);
+                    self.cached_vad = vad;
                 }
                 Ok(None) => {
                     println!("[diag] Processing thread joined — no models to cache (error path)");
@@ -565,6 +567,29 @@ impl<E: EngineEventSink> AudioEngine<E> {
         }
     }
 
+    /// Reuses the cached Silero VAD (reset for the new session) or loads one.
+    fn prepare_vad(
+        cached_vad: Option<VadProcessor>,
+        settings: &Settings,
+    ) -> Result<VadProcessor, Box<dyn std::error::Error>> {
+        if let Some(mut v) = cached_vad {
+            println!("Using cached VAD model (skipping reload)");
+            v.reset();
+            return Ok(v);
+        }
+        println!("Loading Silero VAD model from {}...", VAD_MODEL_PATH);
+        let v = VadProcessor::new(
+            Path::new(VAD_MODEL_PATH),
+            settings.vad_threshold_start,
+            settings.vad_threshold_end,
+            500, // min_silence_duration_ms
+            250, // min_speech_duration_ms
+            500, // pre_speech_ms (ring buffer = 500ms)
+        )?;
+        println!("VAD model loaded.");
+        Ok(v)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn processing_loop(
         event_sink: E,
@@ -597,24 +622,6 @@ impl<E: EngineEventSink> AudioEngine<E> {
 
         let mut backend = asr::create_backend(&settings, cached_backend)
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-
-        let mut vad = if let Some(mut v) = cached_vad {
-            println!("Using cached VAD model (skipping reload)");
-            v.reset();
-            v
-        } else {
-            println!("Loading Silero VAD model from {}...", VAD_MODEL_PATH);
-            let v = VadProcessor::new(
-                Path::new(VAD_MODEL_PATH),
-                settings.vad_threshold_start,
-                settings.vad_threshold_end,
-                500, // min_silence_duration_ms
-                250, // min_speech_duration_ms
-                500, // pre_speech_ms (ring buffer = 500ms)
-            )?;
-            println!("VAD model loaded.");
-            v
-        };
 
         let mut agc = AgcProcessor::new(
             settings.agc_enabled,
@@ -672,6 +679,25 @@ impl<E: EngineEventSink> AudioEngine<E> {
         // a diarizer is running).
         let caps = backend.capabilities();
 
+        // Silero runs only for a backend that reads its decisions. Loaded after
+        // begin_session because that is when the capabilities are known. A
+        // cached VAD can only reach a backend that skips it if the previous
+        // session used the same provider, which never creates one, so it is
+        // simply dropped here.
+        let mut vad = if caps.needs_local_vad() {
+            match Self::prepare_vad(cached_vad, &settings) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    let _ = backend.end_session(&session_ctx!());
+                    return Err(e);
+                }
+            }
+        } else {
+            drop(cached_vad);
+            println!("Backend does its own endpointing: Silero VAD not loaded");
+            None
+        };
+
         loop {
             if stop_flag.load(Ordering::Relaxed) {
                 match backend.end_session(&session_ctx!()) {
@@ -703,12 +729,14 @@ impl<E: EngineEventSink> AudioEngine<E> {
                         return Ok((backend, vad));
                     }
                 }
-                vad.update_params(
-                    new_settings.vad_threshold_start,
-                    new_settings.vad_threshold_end,
-                    500,
-                    250,
-                );
+                if let Some(vad) = vad.as_mut() {
+                    vad.update_params(
+                        new_settings.vad_threshold_start,
+                        new_settings.vad_threshold_end,
+                        500,
+                        250,
+                    );
+                }
                 agc.update_params(
                     new_settings.agc_enabled,
                     new_settings.agc_target_rms_dbfs,
@@ -796,93 +824,105 @@ impl<E: EngineEventSink> AudioEngine<E> {
             agc.process(&mut samples_16k);
 
             // --- VAD gating ---
-            // Prepend any leftover from last iteration
-            let mut vad_input = std::mem::take(&mut vad_leftover);
-            vad_input.extend_from_slice(&samples_16k);
-
             let vad_start = Instant::now();
-            let mut offset = 0;
-            while offset + VAD_FRAME_SIZE <= vad_input.len() {
-                let frame = &vad_input[offset..offset + VAD_FRAME_SIZE];
-                offset += VAD_FRAME_SIZE;
-
-                let (decision, _prob) = match vad.process_frame(frame) {
-                    Ok(result) => result,
-                    Err(e) => {
-                        diag.vad_error(loop_start.elapsed().as_millis() as i64, &e.to_string());
-                        continue;
-                    }
-                };
-
-                // The only capability-dependent branch in the pipeline.
-                match caps.audio_gating {
-                    AudioGating::VadGated => match decision {
-                        VadDecision::Silence => {
-                            // Audio is in the ring buffer; nothing to do
-                        }
-                        VadDecision::SpeechStarted { pre_speech_samples } => {
-                            let uptime = loop_start.elapsed().as_millis() as i64;
-                            speech_start_uptime_ms = Some(uptime);
-                            backend.mark_speech_start();
-
-                            diag.speech_start(uptime, pre_speech_samples.len());
-
-                            // Prepend ring buffer contents then this frame
-                            backend.push_audio(&pre_speech_samples);
-                            backend.push_audio(frame);
-                        }
-                        VadDecision::SpeechContinues => {
-                            backend.push_audio(frame);
-                        }
-                        VadDecision::SpeechEnded => {
-                            backend.push_audio(frame);
-
-                            let uptime = loop_start.elapsed().as_millis() as i64;
-                            let duration_ms = speech_start_uptime_ms
-                                .map(|start| (uptime - start) as f64)
-                                .unwrap_or(0.0);
-
-                            backend.mark_speech_end(uptime, duration_ms);
-
-                            speech_start_uptime_ms = None;
-                        }
-                    },
-                    AudioGating::Continuous => {
-                        // Every frame exactly once, in order. Never the
-                        // pre-speech ring buffer: those samples already went
-                        // out as ordinary silence frames, and re-sending them
-                        // would duplicate ~500 ms of audio at each onset.
-                        backend.push_audio(frame);
-
-                        match decision {
-                            VadDecision::SpeechStarted { pre_speech_samples } => {
-                                let uptime = loop_start.elapsed().as_millis() as i64;
-                                speech_start_uptime_ms = Some(uptime);
-                                backend.mark_speech_start();
-                                diag.speech_start(uptime, pre_speech_samples.len());
-                            }
-                            VadDecision::SpeechEnded => {
-                                let uptime = loop_start.elapsed().as_millis() as i64;
-                                let duration_ms = speech_start_uptime_ms
-                                    .map(|start| (uptime - start) as f64)
-                                    .unwrap_or(0.0);
-                                backend.mark_speech_end(uptime, duration_ms);
-                                speech_start_uptime_ms = None;
-                            }
-                            VadDecision::Silence | VadDecision::SpeechContinues => {}
-                        }
-                    }
+            let vad_state = match vad.as_mut() {
+                // A continuous backend that reads no VAD decision: every
+                // sample once, in order, in the batch it was drained in.
+                None => {
+                    backend.push_audio(&samples_16k);
+                    VadState::Silence
                 }
-            }
+                Some(vad) => {
+                    // Prepend any leftover from last iteration
+                    let mut vad_input = std::mem::take(&mut vad_leftover);
+                    vad_input.extend_from_slice(&samples_16k);
 
+                    let mut offset = 0;
+                    while offset + VAD_FRAME_SIZE <= vad_input.len() {
+                        let frame = &vad_input[offset..offset + VAD_FRAME_SIZE];
+                        offset += VAD_FRAME_SIZE;
+
+                        let (decision, _prob) = match vad.process_frame(frame) {
+                            Ok(result) => result,
+                            Err(e) => {
+                                diag.vad_error(
+                                    loop_start.elapsed().as_millis() as i64,
+                                    &e.to_string(),
+                                );
+                                continue;
+                            }
+                        };
+
+                        // The only capability-dependent branch in the pipeline.
+                        match caps.audio_gating {
+                            AudioGating::VadGated => match decision {
+                                VadDecision::Silence => {
+                                    // Audio is in the ring buffer; nothing to do
+                                }
+                                VadDecision::SpeechStarted { pre_speech_samples } => {
+                                    let uptime = loop_start.elapsed().as_millis() as i64;
+                                    speech_start_uptime_ms = Some(uptime);
+                                    backend.mark_speech_start();
+
+                                    diag.speech_start(uptime, pre_speech_samples.len());
+
+                                    // Prepend ring buffer contents then this frame
+                                    backend.push_audio(&pre_speech_samples);
+                                    backend.push_audio(frame);
+                                }
+                                VadDecision::SpeechContinues => {
+                                    backend.push_audio(frame);
+                                }
+                                VadDecision::SpeechEnded => {
+                                    backend.push_audio(frame);
+
+                                    let uptime = loop_start.elapsed().as_millis() as i64;
+                                    let duration_ms = speech_start_uptime_ms
+                                        .map(|start| (uptime - start) as f64)
+                                        .unwrap_or(0.0);
+
+                                    backend.mark_speech_end(uptime, duration_ms);
+
+                                    speech_start_uptime_ms = None;
+                                }
+                            },
+                            AudioGating::Continuous => {
+                                // Every frame exactly once, in order. Never the
+                                // pre-speech ring buffer: those samples already went
+                                // out as ordinary silence frames, and re-sending them
+                                // would duplicate ~500 ms of audio at each onset.
+                                backend.push_audio(frame);
+
+                                match decision {
+                                    VadDecision::SpeechStarted { pre_speech_samples } => {
+                                        let uptime = loop_start.elapsed().as_millis() as i64;
+                                        speech_start_uptime_ms = Some(uptime);
+                                        backend.mark_speech_start();
+                                        diag.speech_start(uptime, pre_speech_samples.len());
+                                    }
+                                    VadDecision::SpeechEnded => {
+                                        let uptime = loop_start.elapsed().as_millis() as i64;
+                                        let duration_ms = speech_start_uptime_ms
+                                            .map(|start| (uptime - start) as f64)
+                                            .unwrap_or(0.0);
+                                        backend.mark_speech_end(uptime, duration_ms);
+                                        speech_start_uptime_ms = None;
+                                    }
+                                    VadDecision::Silence | VadDecision::SpeechContinues => {}
+                                }
+                            }
+                        }
+                    }
+
+                    // Save leftover sub-frame samples for next iteration
+                    if offset < vad_input.len() {
+                        vad_leftover = vad_input[offset..].to_vec();
+                    }
+
+                    vad.state()
+                }
+            };
             let vad_ms = vad_start.elapsed().as_millis() as i64;
-
-            // Save leftover sub-frame samples for next iteration
-            if offset < vad_input.len() {
-                vad_leftover = vad_input[offset..].to_vec();
-            }
-
-            let vad_state = vad.state();
 
             let now = Instant::now();
             if let Some(level) = audio_level_meter.take_level_if_due(now) {

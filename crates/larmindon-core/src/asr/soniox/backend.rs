@@ -36,6 +36,9 @@ pub struct SonioxBackend {
     staged_samples: usize,
     last_speech_at: Option<Instant>,
     frames_sent: u64,
+    /// Every sample handed to `push_audio` this session. Logged at the end so
+    /// a replay can confirm the pipeline delivered the stream exactly once.
+    samples_pushed: u64,
     /// Status that lost a return slot to text and is owed on the next call.
     pending_transient: Option<String>,
     pending_fatal: Option<String>,
@@ -56,6 +59,7 @@ impl SonioxBackend {
             staged_samples: 0,
             last_speech_at: None,
             frames_sent: 0,
+            samples_pushed: 0,
             pending_transient: None,
             pending_fatal: None,
         }
@@ -189,6 +193,7 @@ impl AsrBackend for SonioxBackend {
         self.staged.clear();
         self.staged_samples = 0;
         self.frames_sent = 0;
+        self.samples_pushed = 0;
         self.last_speech_at = None;
         self.pending_transient = None;
         self.pending_fatal = None;
@@ -202,6 +207,7 @@ impl AsrBackend for SonioxBackend {
         self.staged
             .extend_from_slice(&protocol::f32_to_pcm_s16le(samples));
         self.staged_samples += samples.len();
+        self.samples_pushed += samples.len() as u64;
     }
 
     fn process(&mut self, ctx: &AsrContext) -> Result<Vec<TranscriptUpdate>, AsrError> {
@@ -270,6 +276,12 @@ impl AsrBackend for SonioxBackend {
         }
 
         client.finish();
+        println!(
+            "Soniox session: {} samples pushed ({:.3} s at {} Hz)",
+            self.samples_pushed,
+            self.samples_pushed as f64 / ctx.sample_rate as f64,
+            ctx.sample_rate
+        );
 
         // After end-of-stream the server flushes whatever is left — possibly
         // several messages, carrying newly-final tokens — and only then
@@ -343,6 +355,8 @@ mod tests {
             caps.activity_source,
             ActivitySource::Backend { hold: SPEECH_HOLD }
         );
+        // Silero gates nothing here and drives no meter, so it isn't loaded.
+        assert!(!caps.needs_local_vad());
         // The hold has to outlast the service's ~1 Hz idle chatter, or the
         // meter strobes through silence.
         assert!(SPEECH_HOLD > Duration::from_secs(1));
