@@ -46,6 +46,8 @@ pub struct CuePipeline {
     show_meter: bool,
     meter_peak_db: Vec<f32>,
     meter_windows: u32,
+    /// The last meter report left a bar lit, even if the bucket is empty.
+    meter_needs_clear: bool,
     /// When audio or an idle tick was last accounted for.
     last_ms: Option<f64>,
 }
@@ -66,6 +68,7 @@ impl CuePipeline {
             show_meter: false,
             meter_peak_db: vec![DBFS_FLOOR; channels],
             meter_windows: 0,
+            meter_needs_clear: false,
             last_ms: None,
         };
         pipeline.retune(tuning);
@@ -82,6 +85,7 @@ impl CuePipeline {
         if tuning.meter != self.show_meter {
             self.show_meter = tuning.meter;
             self.reset_meter();
+            self.meter_needs_clear = false;
         }
     }
 
@@ -106,6 +110,7 @@ impl CuePipeline {
             show_meter,
             meter_peak_db,
             meter_windows,
+            meter_needs_clear,
             ..
         } = self;
         meter.push_interleaved(samples, |levels| {
@@ -121,6 +126,7 @@ impl CuePipeline {
                 *meter_windows += 1;
                 if *meter_windows >= METER_WINDOWS {
                     out(PipelineOutput::Levels(meter_peak_db));
+                    *meter_needs_clear = meter_peak_db.iter().any(|&db| db > DBFS_FLOOR);
                     meter_peak_db.iter_mut().for_each(|v| *v = DBFS_FLOOR);
                     *meter_windows = 0;
                 }
@@ -137,9 +143,11 @@ impl CuePipeline {
         if let Some(snapshot) = self.scheduler.offer(now_ms, &zone_levels) {
             out(PipelineOutput::Cues(snapshot));
         }
-        if self.show_meter && self.meter_windows > 0 {
-            // Silence: report the meter falling rather than freezing it.
+        if self.show_meter && (self.meter_windows > 0 || self.meter_needs_clear) {
+            // Flush a partial bucket once. The next idle tick sends the
+            // floor, just as it does after a complete 100 ms report.
             out(PipelineOutput::Levels(&self.meter_peak_db));
+            self.meter_needs_clear = self.meter_peak_db.iter().any(|&db| db > DBFS_FLOOR);
             self.reset_meter();
         }
     }
@@ -278,6 +286,31 @@ mod tests {
         });
         r.feed(bed(), 100);
         assert_eq!(r.meters, 10);
+    }
+
+    #[test]
+    fn idle_meter_clears_once_after_complete_and_partial_reports() {
+        for windows in [3, 10, 13] {
+            let mut r = Run::new(Tuning {
+                meter: true,
+                ..Tuning::default()
+            });
+            r.feed(bed(), windows);
+            let mut reports = Vec::new();
+            for _ in 0..5 {
+                r.t += 100.0;
+                r.pipeline.idle(r.t, |out| {
+                    if let PipelineOutput::Levels(levels) = out {
+                        reports.push(levels.to_vec());
+                    }
+                });
+            }
+            assert_eq!(reports.pop().unwrap(), [DBFS_FLOOR; 8]);
+            if windows % 10 != 0 {
+                assert!(reports.pop().unwrap()[0] > DBFS_FLOOR);
+            }
+            assert!(reports.is_empty());
+        }
     }
 
     #[test]
