@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for all windows",
-  "windows": ["main", "preferences", "caption_overlay"],
+  "windows": ["main", "preferences", "caption_overlay", "directional"],
   "permissions": [
     "core:default",
     "core:window:allow-create",

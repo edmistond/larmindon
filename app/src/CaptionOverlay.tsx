@@ -17,6 +17,7 @@ import {
   type CaptionSegment,
   type TranscriptUpdate,
 } from "./transcriptStore";
+import DirectionalBorder from "./DirectionalBorder";
 import "./CaptionOverlay.css";
 
 interface Settings {
@@ -81,12 +82,18 @@ function CaptionOverlay() {
   const captionTextRef = useRef<HTMLDivElement>(null);
   const captionViewportRef = useRef<HTMLDivElement>(null);
   const [interactive, setInteractive] = useState(true);
+  // Windows only; elsewhere the cue layer and its listeners never mount.
+  const [directionalSupported, setDirectionalSupported] = useState(false);
   const [fontSettings, setFontSettings] = useState<Settings>({
     font_family: "",
     font_size_px: 0,
   });
 
   useEffect(() => {
+    invoke<boolean>("directional_supported")
+      .then(setDirectionalSupported)
+      .catch(() => setDirectionalSupported(false));
+
     const cached = localStorage.getItem("larmindon_settings");
     if (cached) {
       try {
@@ -214,6 +221,7 @@ function CaptionOverlay() {
 
   return (
     <main className="overlay-shell" data-interactive={interactive}>
+      {directionalSupported && <DirectionalBorder />}
       {interactive && (
         <div className="overlay-toolbar" aria-label="Overlay placement controls">
           <button

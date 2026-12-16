@@ -15,6 +15,7 @@ export default defineConfig(async () => ({
         main: resolve(__dirname, "index.html"),
         preferences: resolve(__dirname, "preferences.html"),
         overlay: resolve(__dirname, "overlay.html"),
+        directional: resolve(__dirname, "directional.html"),
       },
     },
   },

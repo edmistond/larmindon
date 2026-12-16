@@ -1,3 +1,4 @@
+mod directional;
 mod font_enumeration;
 
 use larmindon_core::asr::TranscriptUpdate;
@@ -139,7 +140,9 @@ fn switch_source(
 
 #[tauri::command]
 async fn open_caption_overlay(app_handle: tauri::AppHandle) -> Result<(), String> {
-    show_caption_overlay(&app_handle)
+    let result = show_caption_overlay(&app_handle);
+    directional::reconcile(&app_handle, false);
+    result
 }
 
 fn remove_caption_overlay_menu(window: &WebviewWindow) -> Result<(), String> {
@@ -222,8 +225,9 @@ fn show_caption_overlay(app_handle: &tauri::AppHandle) -> Result<(), String> {
     set_caption_overlay_interaction(&window, true)
 }
 
+/// Shows or hides the overlay. Called off the main thread (menu handler).
 fn toggle_caption_overlay(app_handle: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app_handle.get_webview_window(CAPTION_OVERLAY_LABEL) {
+    let result = if let Some(window) = app_handle.get_webview_window(CAPTION_OVERLAY_LABEL) {
         if window.is_visible().map_err(|e| e.to_string())? {
             window.hide().map_err(|e| e.to_string())
         } else {
@@ -234,7 +238,10 @@ fn toggle_caption_overlay(app_handle: &tauri::AppHandle) -> Result<(), String> {
         }
     } else {
         show_caption_overlay(app_handle)
-    }
+    };
+    // Directional cues run only while something shows them.
+    directional::reconcile(app_handle, false);
+    result
 }
 
 /// Returns the redacted form. The secret never crosses into a webview, which
@@ -269,6 +276,10 @@ fn save_settings(
         if new_settings.soniox_api_key.is_empty() {
             new_settings.soniox_api_key = current.soniox_api_key.clone();
         }
+        // The Directional window owns this block and saves it on its own
+        // (`save_directional_settings`); a Preferences save, possibly from
+        // a copy loaded earlier, never changes it.
+        new_settings.directional = current.directional.clone();
     }
 
     new_settings.save()?;
@@ -428,14 +439,20 @@ pub fn run() {
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
-                if let Some(overlay) = window
-                    .app_handle()
-                    .get_webview_window(CAPTION_OVERLAY_LABEL)
-                {
-                    if let Err(e) = overlay.close() {
-                        eprintln!("Failed to close caption overlay: {}", e);
+                for label in [CAPTION_OVERLAY_LABEL, directional::DIRECTIONAL_WINDOW_LABEL] {
+                    if let Some(other) = window.app_handle().get_webview_window(label) {
+                        if let Err(e) = other.close() {
+                            eprintln!("Failed to close {label} window: {e}");
+                        }
                     }
                 }
+            }
+            // A window that showed directional cues has gone.
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && (window.label() == CAPTION_OVERLAY_LABEL
+                    || window.label() == directional::DIRECTIONAL_WINDOW_LABEL)
+            {
+                directional::window_closed(window.app_handle(), window.label());
             }
         })
         .on_menu_event(|app, event: MenuEvent| match event.id().as_ref() {
@@ -448,6 +465,7 @@ pub fn run() {
             "preferences" => {
                 let _ = app.emit("open-preferences", ());
             }
+            "directional_window" => directional::open_window_from_menu(app),
             "toggle_caption_overlay" => {
                 let app_handle = app.clone();
                 thread::spawn(move || {
@@ -507,9 +525,18 @@ pub fn run() {
                 .separator()
                 .item(&preferences_item)
                 .build()?;
-            let window_menu = SubmenuBuilder::new(handle, "Window")
-                .item(&toggle_overlay_item)
-                .build()?;
+            let mut window_menu = SubmenuBuilder::new(handle, "Window").item(&toggle_overlay_item);
+            if directional::supported() {
+                let directional_item = MenuItem::with_id(
+                    handle,
+                    "directional_window",
+                    "Directional Cues…",
+                    true,
+                    Some("CmdOrCtrl+Shift+D"),
+                )?;
+                window_menu = window_menu.item(&directional_item);
+            }
+            let window_menu = window_menu.build()?;
             let menu = Menu::with_items(handle, &[&app_menu, &edit_menu, &window_menu])?;
             app.set_menu(menu)?;
             // Load settings: file -> env overrides
@@ -524,6 +551,7 @@ pub fn run() {
             );
 
             app.manage(Mutex::new(settings));
+            app.manage(directional::DirectionalState::new());
 
             let (cmd_tx, cmd_rx) = mpsc::channel();
             let app_handle = app.handle().clone();
@@ -606,6 +634,13 @@ pub fn run() {
             get_nemotron_languages,
             get_system_theme,
             get_system_fonts,
+            directional::directional_supported,
+            directional::open_directional_window,
+            directional::get_directional_status,
+            directional::list_playback_devices,
+            directional::save_directional_settings,
+            directional::retry_directional,
+            directional::directional_test_border,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

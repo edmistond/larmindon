@@ -1,0 +1,110 @@
+.dir-container {
+    max-width: 560px;
+}
+
+.dir-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    font-size: 0.85em;
+    color: var(--color-text-muted);
+    min-height: 1.6em;
+}
+
+.dir-status-running {
+    color: var(--color-accent-green-light);
+}
+
+.dir-status-error {
+    color: var(--color-error);
+}
+
+.dir-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+}
+
+/* A stand-in for the caption overlay, drawn with the same cue layer. */
+.dir-preview {
+    position: relative;
+    flex: 1;
+    height: 84px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: rgba(8, 13, 20, 0.85);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.dir-preview-label {
+    font-size: 0.8em;
+    color: rgba(255, 255, 255, 0.55);
+}
+
+.dir-preview-testing {
+    border-style: dashed;
+}
+
+.dir-slider-heading {
+    display: flex;
+    justify-content: space-between;
+}
+
+.dir-value {
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.dir-scale {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.8em;
+    color: var(--color-text-muted);
+    margin-top: -0.3rem;
+}
+
+.prefs-label input[type="range"] {
+    accent-color: var(--color-accent-green);
+}
+
+.dir-meter {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 0.5rem 0.6rem;
+    border-radius: 6px;
+    background: var(--color-surface-secondary);
+}
+
+.dir-meter-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.dir-meter-label {
+    width: 2.6em;
+    font-size: 0.75em;
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.dir-meter-track {
+    flex: 1;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--color-surface);
+    overflow: hidden;
+}
+
+.dir-meter-fill {
+    height: 100%;
+    background: var(--color-accent-green-light);
+    transform: scaleX(0);
+    transform-origin: left;
+    will-change: transform;
+}
