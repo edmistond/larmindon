@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Tuning flags (defaults from `CueParams::default()`): `--floor`,
-//! `--threshold`, `--relevance`, `--range` (dB), `--background`,
+//! `--threshold`, `--center-offset`, `--relevance`, `--range` (dB), `--background`,
 //! `--recovery` (seconds), `--smoothing`, `--hold`, `--fade` (ms). `--rate` sets the sustained update cap in Hz
 //! (default 30). `--timeline PATH` writes every window's intensities.
 //!
@@ -53,6 +53,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
         match flag {
             "--floor" => params.floor_dbfs = num()?,
             "--threshold" => params.threshold_db = num()?,
+            "--center-offset" => params.center_offset_db = num()?,
             "--relevance" => params.relevance_db = num()?,
             "--smoothing" => params.smoothing_ms = num()?,
             "--range" => params.range_db = num()?,
@@ -226,10 +227,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         map.layout.label()
     );
     println!(
-        "params: floor {} dBFS, threshold {} dB, relevance {} dB, range {} dB, \
+        "params: floor {} dBFS, threshold {} dB (centre +{}), relevance {} dB, range {} dB, \
          smoothing {} ms, background {} s, recovery {} s, hold {} ms, fade {} ms",
         p.floor_dbfs,
         p.threshold_db,
+        p.center_offset_db,
         p.relevance_db,
         p.range_db,
         p.smoothing_ms,

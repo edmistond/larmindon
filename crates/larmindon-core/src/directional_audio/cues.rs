@@ -42,6 +42,10 @@ pub struct CueParams {
     pub floor_dbfs: f32,
     /// Prominence at which a cue starts to show.
     pub threshold_db: f32,
+    /// Added to the threshold for the front centre channel. The centre
+    /// carries what is in front of the player (and dialogue), so it needs
+    /// more to stand out than a direction the player can't see.
+    pub center_offset_db: f32,
     /// Minimum contrast (channel minus the rest of the mix) for a channel to
     /// cue at all.
     pub relevance_db: f32,
@@ -69,6 +73,7 @@ impl Default for CueParams {
             // Provisional, from one Helldivers 2 mission capture; tune with
             // `examples/directional_replay`.
             threshold_db: 9.0,
+            center_offset_db: 6.0,
             relevance_db: -6.0,
             smoothing_ms: 30.0,
             range_db: 12.0,
@@ -96,6 +101,9 @@ pub struct CueAnalyzer {
     params: CueParams,
     /// Whether each channel can cue (false for LFE and unassigned channels).
     directional: Vec<bool>,
+    /// Whether each channel is the front centre, which takes
+    /// `center_offset_db` on top of the threshold.
+    center: Vec<bool>,
     state: Vec<ChannelState>,
     out: Vec<f32>,
 }
@@ -108,9 +116,15 @@ impl CueAnalyzer {
             .map(|s| matches!(s, Some(sp) if *sp != Speaker::LowFrequency))
             .collect();
         let n = directional.len();
+        let center = map
+            .channels
+            .iter()
+            .map(|s| *s == Some(Speaker::FrontCenter))
+            .collect();
         Self {
             params,
             directional,
+            center,
             state: vec![
                 ChannelState {
                     baseline: 0.0,
@@ -127,6 +141,17 @@ impl CueAnalyzer {
 
     pub fn params(&self) -> &CueParams {
         &self.params
+    }
+
+    /// Changes the parameters without disturbing baselines or showing cues,
+    /// so sensitivity and fade can be adjusted live. `window_ms` is fixed by
+    /// the meter feeding the analyzer and is kept.
+    pub fn set_params(&mut self, params: CueParams) {
+        let window_ms = self.params.window_ms;
+        self.params = CueParams {
+            window_ms,
+            ..params
+        };
     }
 
     /// Current intensities, in channel order.
@@ -200,7 +225,12 @@ impl CueAnalyzer {
                     if contrast < p.relevance_db {
                         0.0
                     } else {
-                        ((prominence - p.threshold_db) / p.range_db).clamp(0.0, 1.0)
+                        let threshold = if self.center[ch] {
+                            p.threshold_db + p.center_offset_db
+                        } else {
+                            p.threshold_db
+                        };
+                        ((prominence - threshold) / p.range_db).clamp(0.0, 1.0)
                     }
                 }
             };
@@ -419,6 +449,50 @@ mod tests {
             .find(|_| a.process_window(&impact)[SR] > 0.0)
             .expect("cues within 100 ms");
         assert!(windows_to_cue <= 3, "took {windows_to_cue} windows");
+    }
+
+    /// The same rise lights a front speaker but not the centre, which needs
+    /// `center_offset_db` more.
+    #[test]
+    fn the_centre_needs_more_prominence_than_other_fronts() {
+        const FL: usize = 0;
+        const C: usize = 2;
+        let mut a = analyzer();
+        run(&mut a, &bed(-30.0), 1000);
+        // A 14 dB jump clears the 9 dB threshold but not 9 + 6.
+        for ch in [FL, C] {
+            let mut b = analyzer();
+            run(&mut b, &bed(-30.0), 1000);
+            let mut frame = bed(-30.0);
+            frame[ch] = db(to_dbfs(frame[ch].rms) + 14.0);
+            let out = run(&mut b, &frame, 10);
+            if ch == FL {
+                assert!(out[FL] > 0.0, "{out:?}");
+            } else {
+                assert_eq!(out[C], 0.0, "{out:?}");
+            }
+        }
+        // With the offset removed the centre behaves like the other fronts.
+        let mut frame = bed(-30.0);
+        frame[C] = db(to_dbfs(frame[C].rms) + 14.0);
+        a.set_params(CueParams {
+            center_offset_db: 0.0,
+            ..CueParams::default()
+        });
+        let out = run(&mut a, &frame, 10);
+        assert!(out[C] > 0.0, "{out:?}");
+    }
+
+    #[test]
+    fn set_params_keeps_the_window_length() {
+        let mut a = analyzer();
+        a.set_params(CueParams {
+            window_ms: 50.0,
+            fade_ms: 500.0,
+            ..CueParams::default()
+        });
+        assert_eq!(a.params().window_ms, 10.0);
+        assert_eq!(a.params().fade_ms, 500.0);
     }
 
     #[test]
