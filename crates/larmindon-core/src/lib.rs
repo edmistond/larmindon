@@ -3,6 +3,7 @@ pub mod asr;
 pub mod audio_capture;
 pub mod audio_engine;
 pub mod diag;
+pub mod directional_audio;
 pub mod settings;
 pub mod vad;
 
