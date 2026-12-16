@@ -30,7 +30,7 @@
 //! takes is `background_secs`, deliberately a tunable rather than a side
 //! effect.
 
-use super::layout::{ChannelMap, Speaker};
+use super::layout::{ChannelMap, Layout, Speaker};
 use super::levels::{to_dbfs, ChannelLevel, DBFS_FLOOR};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,6 +46,18 @@ pub struct CueParams {
     /// carries what is in front of the player (and dialogue), so it needs
     /// more to stand out than a direction the player can't see.
     pub center_offset_db: f32,
+    /// Added to the threshold for the front pair and the centre. Negative
+    /// is more sensitive. Front, side, rear and surround offsets let a
+    /// player turn down busy directions while keeping others visible.
+    pub front_offset_db: f32,
+    /// Added to the threshold for the 7.1 side pair.
+    pub side_offset_db: f32,
+    /// Added to the threshold for the 7.1 back pair (and a back centre).
+    pub rear_offset_db: f32,
+    /// Added to the threshold for the 5.1 surround pair, whichever way the
+    /// device labels it. Separate from side and rear so switching between a
+    /// 5.1 and a 7.1 device keeps both settings.
+    pub surround_offset_db: f32,
     /// Minimum contrast (channel minus the rest of the mix) for a channel to
     /// cue at all.
     pub relevance_db: f32,
@@ -74,6 +86,10 @@ impl Default for CueParams {
             // `examples/directional_replay`.
             threshold_db: 9.0,
             center_offset_db: 6.0,
+            front_offset_db: 0.0,
+            side_offset_db: 0.0,
+            rear_offset_db: 0.0,
+            surround_offset_db: 0.0,
             relevance_db: -6.0,
             smoothing_ms: 30.0,
             range_db: 12.0,
@@ -101,9 +117,8 @@ pub struct CueAnalyzer {
     params: CueParams,
     /// Whether each channel can cue (false for LFE and unassigned channels).
     directional: Vec<bool>,
-    /// Whether each channel is the front centre, which takes
-    /// `center_offset_db` on top of the threshold.
-    center: Vec<bool>,
+    /// Which threshold offsets apply to each channel.
+    roles: Vec<Role>,
     state: Vec<ChannelState>,
     out: Vec<f32>,
 }
@@ -116,15 +131,16 @@ impl CueAnalyzer {
             .map(|s| matches!(s, Some(sp) if *sp != Speaker::LowFrequency))
             .collect();
         let n = directional.len();
-        let center = map
+        let five_one = matches!(map.layout, Layout::Surround51Back | Layout::Surround51Side);
+        let roles = map
             .channels
             .iter()
-            .map(|s| *s == Some(Speaker::FrontCenter))
+            .map(|s| Role::of(*s, five_one))
             .collect();
         Self {
             params,
             directional,
-            center,
+            roles,
             state: vec![
                 ChannelState {
                     baseline: 0.0,
@@ -225,11 +241,7 @@ impl CueAnalyzer {
                     if contrast < p.relevance_db {
                         0.0
                     } else {
-                        let threshold = if self.center[ch] {
-                            p.threshold_db + p.center_offset_db
-                        } else {
-                            p.threshold_db
-                        };
+                        let threshold = self.roles[ch].threshold(&p);
                         ((prominence - threshold) / p.range_db).clamp(0.0, 1.0)
                     }
                 }
@@ -278,6 +290,61 @@ impl ChannelState {
         self.display
     }
 }
+
+/// Which group of offsets a channel's threshold takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Front,
+    Center,
+    Side,
+    Rear,
+    Surround,
+    /// LFE, height and unassigned channels: never cue, so no threshold.
+    Other,
+}
+
+impl Role {
+    fn of(speaker: Option<Speaker>, five_one: bool) -> Self {
+        match speaker {
+            Some(Speaker::FrontLeft)
+            | Some(Speaker::FrontRight)
+            | Some(Speaker::FrontLeftOfCenter)
+            | Some(Speaker::FrontRightOfCenter) => Role::Front,
+            Some(Speaker::FrontCenter) => Role::Center,
+            Some(Speaker::SideLeft)
+            | Some(Speaker::SideRight)
+            | Some(Speaker::BackLeft)
+            | Some(Speaker::BackRight)
+                if five_one =>
+            {
+                Role::Surround
+            }
+            Some(Speaker::SideLeft) | Some(Speaker::SideRight) => Role::Side,
+            Some(Speaker::BackLeft) | Some(Speaker::BackRight) | Some(Speaker::BackCenter) => {
+                Role::Rear
+            }
+            _ => Role::Other,
+        }
+    }
+
+    /// The prominence at which this channel starts to cue. Never below
+    /// `MIN_THRESHOLD_DB`, however the offsets combine: a cue must always be
+    /// a rise above the usual mix.
+    fn threshold(self, p: &CueParams) -> f32 {
+        let offset = match self {
+            Role::Front => p.front_offset_db,
+            Role::Center => p.front_offset_db + p.center_offset_db,
+            Role::Side => p.side_offset_db,
+            Role::Rear => p.rear_offset_db,
+            Role::Surround => p.surround_offset_db,
+            Role::Other => 0.0,
+        };
+        (p.threshold_db + offset).max(MIN_THRESHOLD_DB)
+    }
+}
+
+/// Lowest effective threshold, in dB of prominence.
+const MIN_THRESHOLD_DB: f32 = 1.0;
 
 /// Contrast is clamped to ±this many dB.
 const MAX_CONTRAST_DB: f32 = 40.0;
@@ -481,6 +548,87 @@ mod tests {
         });
         let out = run(&mut a, &frame, 10);
         assert!(out[C] > 0.0, "{out:?}");
+    }
+
+    /// A 14 dB rise in `ch` after a settled bed, under `params`.
+    fn lights_after_rise(params: CueParams, ch: usize) -> bool {
+        let mut a = CueAnalyzer::new(&ChannelMap::from_mask(8, MASK_7_1), params);
+        run(&mut a, &bed(-30.0), 1000);
+        let mut frame = bed(-30.0);
+        frame[ch] = db(to_dbfs(frame[ch].rms) + 14.0);
+        run(&mut a, &frame, 10)[ch] > 0.0
+    }
+
+    #[test]
+    fn zone_offsets_apply_only_to_their_own_zone() {
+        const FL: usize = 0;
+        const C: usize = 2;
+        const SL: usize = 6;
+        // Default: a 14 dB rise clears 9 dB everywhere but the centre.
+        let p = CueParams::default();
+        assert!(lights_after_rise(p, FL));
+        assert!(lights_after_rise(p, SL));
+        assert!(lights_after_rise(p, BL));
+        // Rear made 6 dB less sensitive: only the rear goes dark.
+        let rear_down = CueParams {
+            rear_offset_db: 6.0,
+            ..p
+        };
+        assert!(!lights_after_rise(rear_down, BL));
+        assert!(lights_after_rise(rear_down, SL));
+        assert!(lights_after_rise(rear_down, FL));
+        // Front made more sensitive carries the centre with it.
+        let front_up = CueParams {
+            front_offset_db: -3.0,
+            ..p
+        };
+        assert!(lights_after_rise(front_up, C));
+        // The 5.1 surround offset doesn't touch a 7.1 side pair.
+        let surround_down = CueParams {
+            surround_offset_db: 12.0,
+            ..p
+        };
+        assert!(lights_after_rise(surround_down, SL));
+    }
+
+    #[test]
+    fn surround_offset_drives_a_five_one_surround_pair() {
+        use crate::directional_audio::layout::MASK_5_1_SIDE;
+        // FL FR C LFE SL SR
+        let map = ChannelMap::from_mask(6, MASK_5_1_SIDE);
+        let bed6 = |front: f32| {
+            let b = bed(front);
+            [b[0], b[1], b[2], b[3], b[6], b[7]]
+        };
+        for (offset, expect) in [(0.0, true), (6.0, false)] {
+            let params = CueParams {
+                surround_offset_db: offset,
+                // The 7.1 side offset must not apply here.
+                side_offset_db: 12.0,
+                ..CueParams::default()
+            };
+            let mut a = CueAnalyzer::new(&map, params);
+            let quiet = bed6(-30.0);
+            run(&mut a, &quiet, 1000);
+            let mut frame = quiet;
+            frame[4] = db(to_dbfs(frame[4].rms) + 14.0);
+            let lit = run(&mut a, &frame, 10)[4] > 0.0;
+            assert_eq!(lit, expect, "surround offset {offset}");
+        }
+    }
+
+    #[test]
+    fn offsets_never_push_the_threshold_below_the_minimum() {
+        let p = CueParams {
+            threshold_db: 3.0,
+            rear_offset_db: -12.0,
+            ..CueParams::default()
+        };
+        assert_eq!(Role::Rear.threshold(&p), MIN_THRESHOLD_DB);
+        // A steady bed still raises nothing.
+        let mut a = CueAnalyzer::new(&ChannelMap::from_mask(8, MASK_7_1), p);
+        let out = run(&mut a, &bed(-30.0), 1000);
+        assert!(out.iter().all(|&v| v == 0.0), "{out:?}");
     }
 
     #[test]

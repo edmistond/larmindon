@@ -9,7 +9,8 @@
 //! ```
 //!
 //! Tuning flags (defaults from `CueParams::default()`): `--floor`,
-//! `--threshold`, `--center-offset`, `--relevance`, `--range` (dB), `--background`,
+//! `--threshold`, `--center-offset`, `--front-offset`, `--side-offset`,
+//! `--rear-offset`, `--surround-offset`, `--relevance`, `--range` (dB), `--background`,
 //! `--recovery` (seconds), `--smoothing`, `--hold`, `--fade` (ms). `--rate` sets the sustained update cap in Hz
 //! (default 30). `--timeline PATH` writes every window's intensities.
 //!
@@ -54,6 +55,10 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
             "--floor" => params.floor_dbfs = num()?,
             "--threshold" => params.threshold_db = num()?,
             "--center-offset" => params.center_offset_db = num()?,
+            "--front-offset" => params.front_offset_db = num()?,
+            "--side-offset" => params.side_offset_db = num()?,
+            "--rear-offset" => params.rear_offset_db = num()?,
+            "--surround-offset" => params.surround_offset_db = num()?,
             "--relevance" => params.relevance_db = num()?,
             "--smoothing" => params.smoothing_ms = num()?,
             "--range" => params.range_db = num()?,

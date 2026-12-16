@@ -165,6 +165,18 @@ pub struct DirectionalSettings {
     /// Extra threshold for the front centre, which carries what is already
     /// in front of the player.
     pub center_offset_db: f32,
+    /// Per-direction adjustment on top of `threshold_db`, in dB; negative is
+    /// more sensitive. Front includes the centre.
+    pub front_offset_db: f32,
+    /// 7.1 side pair.
+    pub side_offset_db: f32,
+    /// 7.1 back pair.
+    pub rear_offset_db: f32,
+    /// 5.1 surround pair. Kept apart from side and rear so a 5.1 device
+    /// doesn't overwrite the 7.1 balance, or the other way round.
+    pub surround_offset_db: f32,
+    /// Cue highlight colour, `#rrggbb`.
+    pub color: String,
     /// How long a cue stays at full strength before fading.
     pub hold_ms: f32,
     /// How long a full cue takes to fade out.
@@ -181,6 +193,11 @@ impl Default for DirectionalSettings {
             device_id: String::new(),
             threshold_db: cue.threshold_db,
             center_offset_db: cue.center_offset_db,
+            front_offset_db: cue.front_offset_db,
+            side_offset_db: cue.side_offset_db,
+            rear_offset_db: cue.rear_offset_db,
+            surround_offset_db: cue.surround_offset_db,
+            color: Self::DEFAULT_COLOR.to_string(),
             hold_ms: cue.hold_ms,
             fade_ms: cue.fade_ms,
             surround_only: false,
@@ -193,6 +210,9 @@ impl DirectionalSettings {
     pub const CENTER_OFFSET_DB_RANGE: std::ops::RangeInclusive<f32> = 0.0..=24.0;
     pub const HOLD_MS_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1000.0;
     pub const FADE_MS_RANGE: std::ops::RangeInclusive<f32> = 50.0..=2000.0;
+    pub const ZONE_OFFSET_DB_RANGE: std::ops::RangeInclusive<f32> = -12.0..=12.0;
+    /// Amber.
+    pub const DEFAULT_COLOR: &'static str = "#ffb830";
 
     pub fn validate(&self) -> Result<(), String> {
         let checks = [
@@ -204,6 +224,26 @@ impl DirectionalSettings {
             ),
             ("hold_ms", self.hold_ms, Self::HOLD_MS_RANGE),
             ("fade_ms", self.fade_ms, Self::FADE_MS_RANGE),
+            (
+                "front_offset_db",
+                self.front_offset_db,
+                Self::ZONE_OFFSET_DB_RANGE,
+            ),
+            (
+                "side_offset_db",
+                self.side_offset_db,
+                Self::ZONE_OFFSET_DB_RANGE,
+            ),
+            (
+                "rear_offset_db",
+                self.rear_offset_db,
+                Self::ZONE_OFFSET_DB_RANGE,
+            ),
+            (
+                "surround_offset_db",
+                self.surround_offset_db,
+                Self::ZONE_OFFSET_DB_RANGE,
+            ),
         ];
         for (name, value, range) in checks {
             if !range.contains(&value) {
@@ -213,6 +253,13 @@ impl DirectionalSettings {
                     range.end()
                 ));
             }
+        }
+        let hex = self.color.strip_prefix('#').unwrap_or("");
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "directional color must be #rrggbb, got {:?}",
+                self.color
+            ));
         }
         Ok(())
     }
@@ -224,6 +271,10 @@ impl DirectionalSettings {
             cue: CueParams {
                 threshold_db: self.threshold_db,
                 center_offset_db: self.center_offset_db,
+                front_offset_db: self.front_offset_db,
+                side_offset_db: self.side_offset_db,
+                rear_offset_db: self.rear_offset_db,
+                surround_offset_db: self.surround_offset_db,
                 hold_ms: self.hold_ms,
                 fade_ms: self.fade_ms,
                 ..CueParams::default()
@@ -734,6 +785,58 @@ mod tests {
         assert_eq!(t.cue.hold_ms, 50.0);
         assert_eq!(t.cue.fade_ms, 400.0);
         assert!(t.surround_only && t.meter);
+    }
+
+    #[test]
+    fn directional_zone_offsets_default_to_zero_and_reach_the_tuning() {
+        let d = DirectionalSettings::default();
+        assert_eq!(
+            (
+                d.front_offset_db,
+                d.side_offset_db,
+                d.rear_offset_db,
+                d.surround_offset_db
+            ),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        let t = DirectionalSettings {
+            front_offset_db: 3.0,
+            side_offset_db: -2.0,
+            rear_offset_db: -4.0,
+            surround_offset_db: 1.5,
+            ..d
+        }
+        .tuning(false);
+        assert_eq!(t.cue.front_offset_db, 3.0);
+        assert_eq!(t.cue.side_offset_db, -2.0);
+        assert_eq!(t.cue.rear_offset_db, -4.0);
+        assert_eq!(t.cue.surround_offset_db, 1.5);
+    }
+
+    #[test]
+    fn directional_rejects_out_of_range_offsets_and_bad_colours() {
+        let bad_offset = DirectionalSettings {
+            rear_offset_db: -20.0,
+            ..DirectionalSettings::default()
+        };
+        assert!(bad_offset
+            .validate()
+            .unwrap_err()
+            .contains("rear_offset_db"));
+        for color in ["ffb830", "#ffb83", "#ffb8300", "#gggggg", "", "amber"] {
+            let d = DirectionalSettings {
+                color: color.to_string(),
+                ..DirectionalSettings::default()
+            };
+            assert!(d.validate().is_err(), "{color:?}");
+        }
+        for color in ["#ffb830", "#FFFFFF", "#3cdcff"] {
+            let d = DirectionalSettings {
+                color: color.to_string(),
+                ..DirectionalSettings::default()
+            };
+            assert!(d.validate().is_ok(), "{color:?}");
+        }
     }
 
     #[test]
