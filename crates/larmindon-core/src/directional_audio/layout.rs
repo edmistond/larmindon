@@ -70,6 +70,14 @@ impl Speaker {
         1 << index
     }
 
+    /// The speaker whose [`short_label`](Self::short_label) is `label`.
+    pub fn from_short_label(label: &str) -> Option<Speaker> {
+        MASK_ORDER
+            .iter()
+            .copied()
+            .find(|s| s.short_label() == label)
+    }
+
     /// Compact label for meters and logs.
     pub fn short_label(self) -> &'static str {
         match self {
@@ -268,6 +276,14 @@ mod tests {
         let map = ChannelMap::from_mask(4, 0x33);
         assert_eq!(map.layout, Layout::Other);
         assert!(!map.layout.supports_direction());
+    }
+
+    #[test]
+    fn short_labels_round_trip() {
+        for s in MASK_ORDER {
+            assert_eq!(Speaker::from_short_label(s.short_label()), Some(s));
+        }
+        assert_eq!(Speaker::from_short_label("ch3"), None);
     }
 
     #[test]

@@ -4,10 +4,11 @@
 //! game audio, never the caption source, and nothing it captures is recorded
 //! or sent anywhere. See `directional-audio-plan.md`.
 //!
-//! [`layout`] and [`levels`] are platform-neutral so their tests run
+//! [`layout`], [`levels`] and [`cues`] are platform-neutral so their tests run
 //! everywhere and a later PipeWire port can reuse them. Only the capture
 //! worker is Windows-specific.
 
+pub mod cues;
 pub mod layout;
 pub mod levels;
 
