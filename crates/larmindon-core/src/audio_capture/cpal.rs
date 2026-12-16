@@ -347,7 +347,7 @@ fn build_stream(
 fn push_mono_f32(data: &[f32], channels: usize, buffer: &Arc<Mutex<CaptureBuffer>>) {
     if let Ok(mut guard) = buffer.lock() {
         if channels == 1 {
-            guard.extend_samples(data.iter().copied());
+            guard.push_slice(data);
         } else {
             for frame in data.chunks_exact(channels) {
                 guard.push_sample(frame.iter().sum::<f32>() / channels as f32);

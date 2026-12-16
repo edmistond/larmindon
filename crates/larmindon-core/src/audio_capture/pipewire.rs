@@ -239,7 +239,7 @@ fn stream_thread_func(
                         };
 
                         if let Ok(mut guard) = buffer_clone.lock() {
-                            guard.extend_samples(f32_samples.iter().copied());
+                            guard.push_slice(f32_samples);
                         }
                     } else if stride == bytes_per_sample * 2 {
                         // Stereo f32 - downmix to mono
@@ -257,7 +257,7 @@ fn stream_thread_func(
                             .collect();
 
                         if let Ok(mut guard) = buffer_clone.lock() {
-                            guard.extend_samples(mono);
+                            guard.push_slice(&mono);
                         }
                     } else {
                         println!("[PipeWire] Unsupported stride: {} (size={})", stride, size);

@@ -12,7 +12,7 @@ use crate::audio_capture::{
     AudioCapture, AudioDevice, AudioStream, AudioStreamMetadata, CaptureBuffer, DeviceType,
     StartedAudioStream,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -196,7 +196,8 @@ fn pump_audio(
     buffer: &Arc<Mutex<CaptureBuffer>>,
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut queue: VecDeque<u8> = VecDeque::new();
+    let mut bytes = Vec::new();
+    let mut mono = Vec::new();
 
     while !stop_flag.load(Ordering::Relaxed) {
         // Short timeout so we re-check the stop flag promptly even when the
@@ -205,37 +206,40 @@ fn pump_audio(
             continue;
         }
 
-        // Drain all packets currently available, then downmix to mono.
-        loop {
-            match capture_client.get_next_packet_size()? {
-                Some(frames) if frames > 0 => {
-                    capture_client.read_from_device_to_deque(&mut queue)?;
-                }
-                _ => break,
+        // WASAPI supplies whole frames. Read each packet in one copy and
+        // downmix before taking the processing thread's buffer lock.
+        mono.clear();
+        while let Some(frames) = capture_client.get_next_packet_size()? {
+            if frames == 0 {
+                break;
             }
+            bytes.resize(frames as usize * BYTES_PER_FRAME, 0);
+            let (read, info) = capture_client.read_from_device(&mut bytes)?;
+            let packet = &bytes[..read as usize * BYTES_PER_FRAME];
+            append_downmixed(&mut mono, packet, info.flags.silent);
         }
 
-        push_downmixed(&mut queue, buffer);
+        if !mono.is_empty() {
+            if let Ok(mut guard) = buffer.lock() {
+                guard.push_slice(&mono);
+            }
+        }
     }
 
     Ok(())
 }
 
-/// Drain whole stereo f32 frames from `queue`, downmix to mono, and push into the
-/// shared capture buffer. Any trailing partial frame stays in `queue`.
-fn push_downmixed(queue: &mut VecDeque<u8>, buffer: &Arc<Mutex<CaptureBuffer>>) {
-    let full = (queue.len() / BYTES_PER_FRAME) * BYTES_PER_FRAME;
-    if full == 0 {
+fn append_downmixed(mono: &mut Vec<f32>, packet: &[u8], silent: bool) {
+    if silent {
+        // The bytes in a silent packet are undefined.
+        mono.resize(mono.len() + packet.len() / BYTES_PER_FRAME, 0.0);
         return;
     }
-    let bytes: Vec<u8> = queue.drain(..full).collect();
-    if let Ok(mut guard) = buffer.lock() {
-        for frame in bytes.chunks_exact(BYTES_PER_FRAME) {
-            let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
-            let right = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
-            guard.push_sample((left + right) * 0.5);
-        }
-    }
+    mono.extend(packet.chunks_exact(BYTES_PER_FRAME).map(|frame| {
+        let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+        let right = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+        (left + right) * 0.5
+    }));
 }
 
 struct WasapiProcessStream {
@@ -374,6 +378,68 @@ fn process_name(pid: u32) -> Option<String> {
 mod tests {
     use super::*;
     use windows::Win32::Media::Audio::{AudioSessionStateExpired, AudioSessionStateInactive};
+
+    #[test]
+    fn downmix_preserves_packet_order_and_silent_frame_count() {
+        let bytes: Vec<_> = [1.0_f32, -0.5, -0.75, -0.25]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let mut mono = Vec::new();
+        append_downmixed(&mut mono, &bytes, false);
+        append_downmixed(&mut mono, &bytes, true);
+        append_downmixed(&mut mono, &bytes[..BYTES_PER_FRAME], false);
+        assert_eq!(mono, [0.25, -0.5, 0.0, 0.0, 0.25]);
+    }
+
+    #[test]
+    #[ignore = "timing only: cargo test --release benchmark_process_packets -- --ignored --nocapture"]
+    fn benchmark_process_packets() {
+        use std::collections::VecDeque;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // Simulate the two wasapi-rs read methods on the same 10 ms packet.
+        // Includes the buffer handoff and drain, excludes Windows API calls.
+        let packet: Vec<_> = (0..CAPTURE_SAMPLE_RATE / 100 * CAPTURE_CHANNELS)
+            .flat_map(|i| (i as f32 * 0.173).sin().to_le_bytes())
+            .collect();
+        let buffer = Mutex::new(CaptureBuffer::for_sample_rate(CAPTURE_SAMPLE_RATE));
+        let mut queue = VecDeque::new();
+        let mut bytes = Vec::new();
+        let mut mono = Vec::new();
+        let mut process = |bulk: bool| {
+            let packet = black_box(&packet);
+            if bulk {
+                bytes.resize(packet.len(), 0);
+                bytes.copy_from_slice(packet);
+                mono.clear();
+                append_downmixed(&mut mono, &bytes, black_box(false));
+                buffer.lock().unwrap().push_slice(&mono);
+            } else {
+                // Previous read_from_device_to_deque and scalar downmix.
+                for &byte in packet {
+                    queue.push_back(byte);
+                }
+                let raw: Vec<_> = queue.drain(..).collect();
+                let mut guard = buffer.lock().unwrap();
+                for frame in raw.chunks_exact(BYTES_PER_FRAME) {
+                    let left = f32::from_le_bytes(frame[..4].try_into().unwrap());
+                    let right = f32::from_le_bytes(frame[4..].try_into().unwrap());
+                    guard.push_sample((left + right) * 0.5);
+                }
+            }
+            buffer.lock().unwrap().drain_all()
+        };
+        assert_eq!(process(false), process(true));
+        for bulk in [false, true] {
+            let start = Instant::now();
+            for _ in 0..50_000 {
+                black_box(process(bulk));
+            }
+            eprintln!("bulk={bulk}: {:?} per packet", start.elapsed() / 50_000);
+        }
+    }
 
     #[test]
     fn only_active_sessions_are_listed() {

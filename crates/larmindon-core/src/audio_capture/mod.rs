@@ -106,6 +106,20 @@ impl CaptureBuffer {
         self.samples.push_back(sample);
     }
 
+    /// Append a contiguous packet. Count and copy in bulk on the common path.
+    pub fn push_slice(&mut self, samples: &[f32]) {
+        if samples.len() > self.capacity - self.samples.len() {
+            // Keep the same eviction and accounting rules even for packets
+            // larger than the entire buffer.
+            self.extend_samples(samples.iter().copied());
+            return;
+        }
+        let nonzero = samples.iter().filter(|&&s| s != 0.0).count();
+        self.pushed_samples = self.pushed_samples.saturating_add(samples.len() as u64);
+        self.nonzero_samples = self.nonzero_samples.saturating_add(nonzero as u64);
+        self.samples.extend(samples.iter().copied());
+    }
+
     pub fn extend_samples<I>(&mut self, samples: I)
     where
         I: IntoIterator<Item = f32>,
@@ -331,6 +345,22 @@ mod tests {
     fn sort_empty_list() {
         let sorted = sort_devices_by_priority(vec![]);
         assert!(sorted.is_empty());
+    }
+
+    #[test]
+    fn packet_push_matches_individual_samples() {
+        for capacity in [0, 2, 5, 10] {
+            let mut buffer = CaptureBuffer::with_capacity(capacity);
+            let mut reference = CaptureBuffer::with_capacity(capacity);
+            for packet in [&[0.0, -0.0, 0.25][..], &[], &[-1.0, 0.5], &[0.0, 1.0]] {
+                buffer.push_slice(packet);
+                reference.extend_samples(packet.iter().copied());
+                assert_eq!(buffer.pushed_samples(), reference.pushed_samples());
+                assert_eq!(buffer.nonzero_samples(), reference.nonzero_samples());
+                assert_eq!(buffer.dropped_samples(), reference.dropped_samples());
+            }
+            assert_eq!(buffer.drain_all(), reference.drain_all());
+        }
     }
 
     #[test]

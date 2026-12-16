@@ -23,9 +23,9 @@
 //! SONIOX_API_KEY=... cargo run --release --example replay_wav -- fixture.wav --provider soniox
 //! ```
 //!
-//! Keep `--speed 1` for Soniox: a remote service is being fed a live stream, and
-//! anything faster stops resembling one. The default path is unchanged, so the
-//! committed goldens still apply.
+//! For Nemotron, `--speed` is an upper bound. The feeder waits if inference
+//! falls behind so accelerated replays cannot overflow the capture buffer.
+//! Keep `--speed 1` for Soniox: a remote service is being fed a live stream.
 
 use std::env;
 use std::error::Error;
@@ -133,6 +133,7 @@ fn parse_wav(path: &Path) -> Result<Wav, Box<dyn Error>> {
 struct FakeCapture {
     wav: Arc<Wav>,
     speed: f32,
+    local: bool,
     done: Arc<AtomicBool>,
     /// Gate so the warm-up session feeds nothing. A cold model load takes long
     /// enough to overflow the 10 s capture buffer and silently drop the head of
@@ -174,28 +175,50 @@ impl AudioCapture for FakeCapture {
         let done = Arc::clone(&self.done);
         let release = Arc::clone(&self.release);
         let speed = self.speed;
+        let local = self.local;
         let rate = wav.sample_rate;
 
-        // 20 ms of audio per push, paced to `speed` x realtime.
-        let block = (rate / 50).max(1);
-        let interval = Duration::from_secs_f64(block as f64 / rate as f64 / speed as f64);
+        // One Silero frame (32 ms) per accelerated local drain. The decoder
+        // sees the final VAD state of a drain, so batching across a transition
+        // can change the reset heuristic. Keep normal device pacing at 20 ms.
+        let accelerated = local && speed > 1.0;
+        let block_ms = if accelerated { 32 } else { 20 };
+        let block = (rate * block_ms / 1000).max(1);
+        // At real time allow a second of queued input so ordinary inference
+        // does not stall the simulated device clock.
+        let max_queued = if accelerated { block } else { rate };
+        let interval = Duration::try_from_secs_f64(block as f64 / rate as f64 / speed as f64)?;
 
         let handle = thread::spawn(move || {
             if !release.load(Ordering::Relaxed) {
                 done.store(true, Ordering::Relaxed);
                 return;
             }
-            let mut at = 0usize;
+            let mut at = 0;
             while at < wav.samples.len() {
                 if stop_flag.load(Ordering::Relaxed) {
-                    break;
+                    return;
                 }
                 let end = (at + block).min(wav.samples.len());
-                if let Ok(mut guard) = buffer.lock() {
-                    guard.extend_samples(wav.samples[at..end].iter().copied());
+                {
+                    let mut guard = buffer.lock().unwrap();
+                    if local && guard.len() >= max_queued {
+                        drop(guard);
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    guard.push_slice(&wav.samples[at..end]);
                 }
                 at = end;
                 thread::sleep(interval);
+            }
+            // Stop joins any in-flight inference, but discards audio still
+            // queued in the capture buffer. Wait for the last drain first.
+            while local && !buffer.lock().unwrap().is_empty() {
+                if stop_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
             }
             done.store(true, Ordering::Relaxed);
         });
@@ -297,6 +320,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         match args[i].as_str() {
             "--speed" => {
                 speed = args.get(i + 1).ok_or("--speed needs a value")?.parse()?;
+                if !speed.is_finite() || speed <= 0.0 {
+                    return Err("--speed must be a finite positive number".into());
+                }
                 i += 2;
             }
             "--model" => {
@@ -417,9 +443,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let done = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
+    let local = settings.asr_provider == "nemotron";
     let capture = FakeCapture {
         wav: Arc::new(wav),
         speed,
+        local,
         done: Arc::clone(&done),
         release: Arc::clone(&release),
     };
@@ -447,13 +475,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Only the on-device backend has anything to warm: a remote one has no
     // model load to hide, is not cacheable, and would spend a whole connection
     // on the pass.
-    if settings.asr_provider == "nemotron" {
+    if local {
         eprintln!("[replay] warm-up pass (loading model)...");
         cmd_tx.send(Command::Start {
             device_id: Some("fake".to_string()),
             settings: settings.clone(),
         })?;
-        while !done.load(Ordering::Relaxed) {
+        while !done.load(Ordering::Relaxed) && sink.errors.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(50));
         }
         cmd_tx.send(Command::Stop)?;
@@ -469,11 +497,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         settings,
     })?;
 
-    // Wait for the feeder to exhaust the file, then let the loop drain.
-    while !done.load(Ordering::Relaxed) {
+    // A failed local engine can no longer drain the feeder's queue.
+    while !done.load(Ordering::Relaxed) && sink.errors.lock().unwrap().is_empty() {
         thread::sleep(Duration::from_millis(50));
     }
-    thread::sleep(Duration::from_millis(1500));
+    if !local {
+        thread::sleep(Duration::from_millis(1500));
+    }
 
     cmd_tx.send(Command::Stop)?;
     drop(cmd_tx);
@@ -498,7 +528,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         for e in &errors {
             println!("{e}");
         }
+        return Err("replay failed".into());
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn accelerated_replay_waits_for_each_drain_including_the_tail() {
+        let samples: Vec<_> = (0..1030).map(|n| n as f32).collect();
+        let capture = FakeCapture {
+            wav: Arc::new(Wav {
+                samples: samples.clone(),
+                sample_rate: 16_000,
+            }),
+            speed: 1000.0,
+            local: true,
+            done: Arc::new(AtomicBool::new(false)),
+            release: Arc::new(AtomicBool::new(true)),
+        };
+        let buffer = Arc::new(Mutex::new(CaptureBuffer::with_capacity(512)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stream = capture.start(None, buffer.clone(), stop.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut received = Vec::new();
+        while !capture.done.load(Ordering::Relaxed) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+            let (batch, dropped) = buffer.lock().unwrap().drain_all();
+            assert_eq!(dropped, 0);
+            received.extend(batch);
+        }
+        stop.store(true, Ordering::Relaxed);
+        stream.stream.stop();
+        assert!(capture.done.load(Ordering::Relaxed));
+        assert_eq!(received, samples);
+    }
 }
