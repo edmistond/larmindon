@@ -42,7 +42,7 @@ mod probe {
         correlation, to_dbfs, ChannelLevel, WindowMeter, DBFS_FLOOR,
     };
     use larmindon_core::directional_audio::wasapi_loopback::{
-        list_render_endpoints, LoopbackCapture, LoopbackEnd, LoopbackEvent, RenderEndpoint,
+        list_render_endpoints, LoopbackCapture, LoopbackEnd, LoopbackEvent, Pace, RenderEndpoint,
     };
     use std::error::Error;
     use std::io::Write;
@@ -210,47 +210,51 @@ mod probe {
         let cb_shared = Arc::clone(&shared);
         let mut window_meter: Option<WindowMeter> = None;
 
-        let capture = LoopbackCapture::start(&endpoint.id, move |event| match event {
-            LoopbackEvent::Started(format) => {
-                window_meter = Some(WindowMeter::for_rate(
-                    format.channels,
-                    format.sample_rate,
-                    WINDOW_MS,
-                ));
-                let mut s = cb_shared.lock().unwrap();
-                s.display = vec![ChannelLevel::default(); format.channels];
-                s.history = vec![Vec::new(); format.channels];
-                s.peak_history = vec![Vec::new(); format.channels];
-                s.peak_max = vec![0.0; format.channels];
-            }
-            LoopbackEvent::Frames {
-                samples,
-                discontinuity,
-            } => {
-                let Some(m) = window_meter.as_mut() else {
-                    return;
-                };
-                if discontinuity {
-                    m.reset();
-                    cb_shared.lock().unwrap().discontinuities += 1;
-                }
-                m.push_interleaved(samples, |levels| {
+        let capture = LoopbackCapture::start(&endpoint.id, move |event| {
+            match event {
+                LoopbackEvent::Started(format) => {
+                    window_meter = Some(WindowMeter::for_rate(
+                        format.channels,
+                        format.sample_rate,
+                        WINDOW_MS,
+                    ));
                     let mut s = cb_shared.lock().unwrap();
-                    for (ch, level) in levels.iter().enumerate() {
-                        let d = &mut s.display[ch];
-                        d.rms = d.rms.max(level.rms);
-                        d.peak = d.peak.max(level.peak);
-                        s.peak_max[ch] = s.peak_max[ch].max(level.peak);
-                        s.history[ch].push(to_dbfs(level.rms));
-                        s.peak_history[ch].push(to_dbfs(level.peak));
+                    s.display = vec![ChannelLevel::default(); format.channels];
+                    s.history = vec![Vec::new(); format.channels];
+                    s.peak_history = vec![Vec::new(); format.channels];
+                    s.peak_max = vec![0.0; format.channels];
+                }
+                LoopbackEvent::Frames {
+                    samples,
+                    discontinuity,
+                } => {
+                    let Some(m) = window_meter.as_mut() else {
+                        return Pace::Relaxed;
+                    };
+                    if discontinuity {
+                        m.reset();
+                        cb_shared.lock().unwrap().discontinuities += 1;
                     }
-                    s.windows += 1;
-                    s.windows_since_draw += 1;
-                });
+                    m.push_interleaved(samples, |levels| {
+                        let mut s = cb_shared.lock().unwrap();
+                        for (ch, level) in levels.iter().enumerate() {
+                            let d = &mut s.display[ch];
+                            d.rms = d.rms.max(level.rms);
+                            d.peak = d.peak.max(level.peak);
+                            s.peak_max[ch] = s.peak_max[ch].max(level.peak);
+                            s.history[ch].push(to_dbfs(level.rms));
+                            s.peak_history[ch].push(to_dbfs(level.peak));
+                        }
+                        s.windows += 1;
+                        s.windows_since_draw += 1;
+                    });
+                }
+                LoopbackEvent::Idle => {}
+                LoopbackEvent::Ended(end) => {
+                    cb_shared.lock().unwrap().ended = Some(end);
+                }
             }
-            LoopbackEvent::Ended(end) => {
-                cb_shared.lock().unwrap().ended = Some(end);
-            }
+            Pace::Relaxed
         })?;
 
         let format = capture.format().clone();

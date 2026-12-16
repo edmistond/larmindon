@@ -22,8 +22,24 @@ use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, W
 use windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED;
 
 /// How long the capture thread waits for a packet before re-checking its stop
-/// flag. Loopback delivers nothing while the endpoint is idle.
-const EVENT_WAIT_MS: u32 = 100;
+/// flag, when the callback asks for [`Pace::Relaxed`]. Loopback delivers
+/// nothing while the endpoint is idle.
+const RELAXED_WAIT_MS: u32 = 100;
+
+/// The wait for [`Pace::Prompt`]: short enough to finish a fade smoothly at
+/// the display rate when no audio is arriving.
+const PROMPT_WAIT_MS: u32 = 15;
+
+/// What the callback needs next: how soon it must hear back if no packet
+/// arrives. Returned from every event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Nothing time-sensitive is pending.
+    Relaxed,
+    /// Something (a fade) must advance even without audio: report
+    /// [`LoopbackEvent::Idle`] after a short wait.
+    Prompt,
+}
 
 /// A playback endpoint as Windows reports it.
 #[derive(Debug, Clone, Serialize)]
@@ -118,7 +134,11 @@ pub enum LoopbackEvent<'a> {
         samples: &'a [f32],
         discontinuity: bool,
     },
-    /// The stream has ended. Sent once; no events follow.
+    /// No packet arrived within the wait the last [`Pace`] asked for. Time
+    /// has passed without audio; use it to advance fades.
+    Idle,
+    /// The stream has ended. Sent once; no events follow. Its [`Pace`] is
+    /// ignored.
     Ended(LoopbackEnd),
 }
 
@@ -147,7 +167,7 @@ impl LoopbackCapture {
     /// start.
     pub fn start<F>(endpoint_id: &str, on_event: F) -> Result<Self, Box<dyn Error>>
     where
-        F: FnMut(LoopbackEvent<'_>) + Send + 'static,
+        F: FnMut(LoopbackEvent<'_>) -> Pace + Send + 'static,
     {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let (init_tx, init_rx) = mpsc::channel::<Result<EndpointFormat, String>>();
@@ -213,7 +233,7 @@ fn capture_thread<F>(
     init_tx: mpsc::Sender<Result<EndpointFormat, String>>,
     mut on_event: F,
 ) where
-    F: FnMut(LoopbackEvent<'_>),
+    F: FnMut(LoopbackEvent<'_>) -> Pace,
 {
     let _ = wasapi::initialize_mta();
 
@@ -228,8 +248,8 @@ fn capture_thread<F>(
         }
     };
 
-    on_event(LoopbackEvent::Started(&stream.format));
-    let end = pump(&stream, &stop_flag, &mut on_event);
+    let pace = on_event(LoopbackEvent::Started(&stream.format));
+    let end = pump(&stream, &stop_flag, pace, &mut on_event);
     let _ = stream.client.stop_stream();
     on_event(LoopbackEvent::Ended(end));
 }
@@ -289,16 +309,21 @@ fn open_stream(endpoint_id: &str) -> Result<Stream, Box<dyn Error>> {
     })
 }
 
-fn pump<F>(stream: &Stream, stop_flag: &AtomicBool, on_event: &mut F) -> LoopbackEnd
+fn pump<F>(stream: &Stream, stop_flag: &AtomicBool, mut pace: Pace, on_event: &mut F) -> LoopbackEnd
 where
-    F: FnMut(LoopbackEvent<'_>),
+    F: FnMut(LoopbackEvent<'_>) -> Pace,
 {
     let mut bytes: Vec<u8> = Vec::new();
     let mut samples: Vec<f32> = Vec::new();
 
     while !stop_flag.load(Ordering::Relaxed) {
+        let wait = match pace {
+            Pace::Relaxed => RELAXED_WAIT_MS,
+            Pace::Prompt => PROMPT_WAIT_MS,
+        };
         // A timeout only means the endpoint is idle.
-        if stream.event.wait_for_event(EVENT_WAIT_MS).is_err() {
+        if stream.event.wait_for_event(wait).is_err() {
+            pace = on_event(LoopbackEvent::Idle);
             continue;
         }
         loop {
@@ -325,7 +350,7 @@ where
                         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
                 );
             }
-            on_event(LoopbackEvent::Frames {
+            pace = on_event(LoopbackEvent::Frames {
                 samples: &samples,
                 discontinuity: info.flags.data_discontinuity,
             });

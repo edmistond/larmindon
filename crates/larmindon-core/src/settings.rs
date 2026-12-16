@@ -146,6 +146,92 @@ pub struct Settings {
     pub soniox_language_hints: String,
     pub soniox_diarization: bool,
     pub soniox_endpoint_detection: bool,
+    /// Directional cues on the caption border. Off by default; Windows only.
+    pub directional: DirectionalSettings,
+}
+
+/// Directional audio cues, saved as one block. Owned by the directional
+/// window: saving the other preferences keeps whatever is stored here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectionalSettings {
+    pub enabled: bool,
+    /// Windows endpoint ID of the playback device carrying game audio.
+    /// Empty means the default playback device.
+    pub device_id: String,
+    /// How much more prominent than usual a direction must be to show, in
+    /// dB. Lower is more sensitive.
+    pub threshold_db: f32,
+    /// Extra threshold for the front centre, which carries what is already
+    /// in front of the player.
+    pub center_offset_db: f32,
+    /// How long a cue stays at full strength before fading.
+    pub hold_ms: f32,
+    /// How long a full cue takes to fade out.
+    pub fade_ms: f32,
+    /// Show only sides and rear (5.1: surrounds), never the front.
+    pub surround_only: bool,
+}
+
+impl Default for DirectionalSettings {
+    fn default() -> Self {
+        let cue = crate::directional_audio::cues::CueParams::default();
+        Self {
+            enabled: false,
+            device_id: String::new(),
+            threshold_db: cue.threshold_db,
+            center_offset_db: cue.center_offset_db,
+            hold_ms: cue.hold_ms,
+            fade_ms: cue.fade_ms,
+            surround_only: false,
+        }
+    }
+}
+
+impl DirectionalSettings {
+    pub const THRESHOLD_DB_RANGE: std::ops::RangeInclusive<f32> = 3.0..=24.0;
+    pub const CENTER_OFFSET_DB_RANGE: std::ops::RangeInclusive<f32> = 0.0..=24.0;
+    pub const HOLD_MS_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1000.0;
+    pub const FADE_MS_RANGE: std::ops::RangeInclusive<f32> = 50.0..=2000.0;
+
+    pub fn validate(&self) -> Result<(), String> {
+        let checks = [
+            ("threshold_db", self.threshold_db, Self::THRESHOLD_DB_RANGE),
+            (
+                "center_offset_db",
+                self.center_offset_db,
+                Self::CENTER_OFFSET_DB_RANGE,
+            ),
+            ("hold_ms", self.hold_ms, Self::HOLD_MS_RANGE),
+            ("fade_ms", self.fade_ms, Self::FADE_MS_RANGE),
+        ];
+        for (name, value, range) in checks {
+            if !range.contains(&value) {
+                return Err(format!(
+                    "directional {name} must be between {} and {}, got {value}",
+                    range.start(),
+                    range.end()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The live-adjustable part, for a running worker.
+    pub fn tuning(&self, meter: bool) -> crate::directional_audio::pipeline::Tuning {
+        use crate::directional_audio::cues::CueParams;
+        crate::directional_audio::pipeline::Tuning {
+            cue: CueParams {
+                threshold_db: self.threshold_db,
+                center_offset_db: self.center_offset_db,
+                hold_ms: self.hold_ms,
+                fade_ms: self.fade_ms,
+                ..CueParams::default()
+            },
+            surround_only: self.surround_only,
+            meter,
+        }
+    }
 }
 
 impl fmt::Debug for Settings {
@@ -187,6 +273,7 @@ impl fmt::Debug for Settings {
             .field("soniox_language_hints", &self.soniox_language_hints)
             .field("soniox_diarization", &self.soniox_diarization)
             .field("soniox_endpoint_detection", &self.soniox_endpoint_detection)
+            .field("directional", &self.directional)
             .finish()
     }
 }
@@ -229,6 +316,7 @@ impl Default for Settings {
             // accuracy, and the known-working reference client also sets it
             // false and segments client-side on punctuation.
             soniox_endpoint_detection: false,
+            directional: DirectionalSettings::default(),
         }
     }
 }
@@ -542,6 +630,8 @@ impl Settings {
             ));
         }
 
+        self.directional.validate()?;
+
         // Warn (but don't error) if model path doesn't exist
         let expanded = expand_tilde(&self.model_path);
         if !expanded.exists() {
@@ -593,6 +683,58 @@ pub fn chunk_ms_to_samples(ms: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directional_defaults_off_and_valid() {
+        let d = DirectionalSettings::default();
+        assert!(!d.enabled);
+        assert!(d.device_id.is_empty());
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn directional_out_of_range_is_rejected() {
+        let mut s = Settings::default();
+        s.directional.fade_ms = 10.0;
+        assert!(s.validate().unwrap_err().contains("fade_ms"));
+        let d = DirectionalSettings {
+            threshold_db: 30.0,
+            ..DirectionalSettings::default()
+        };
+        assert!(d.validate().unwrap_err().contains("threshold_db"));
+    }
+
+    #[test]
+    fn settings_without_a_directional_block_load_with_it_off() {
+        let s: Settings = serde_json::from_str(r#"{"chunk_ms": 160}"#).unwrap();
+        assert_eq!(s.chunk_ms, 160);
+        assert_eq!(s.directional, DirectionalSettings::default());
+        // A partial block fills in the rest.
+        let s: Settings = serde_json::from_str(r#"{"directional": {"enabled": true}}"#).unwrap();
+        assert!(s.directional.enabled);
+        assert_eq!(
+            s.directional.fade_ms,
+            DirectionalSettings::default().fade_ms
+        );
+    }
+
+    #[test]
+    fn directional_tuning_carries_the_saved_values() {
+        let d = DirectionalSettings {
+            threshold_db: 12.0,
+            center_offset_db: 3.0,
+            hold_ms: 50.0,
+            fade_ms: 400.0,
+            surround_only: true,
+            ..DirectionalSettings::default()
+        };
+        let t = d.tuning(true);
+        assert_eq!(t.cue.threshold_db, 12.0);
+        assert_eq!(t.cue.center_offset_db, 3.0);
+        assert_eq!(t.cue.hold_ms, 50.0);
+        assert_eq!(t.cue.fade_ms, 400.0);
+        assert!(t.surround_only && t.meter);
+    }
 
     #[test]
     fn default_settings_are_valid() {
