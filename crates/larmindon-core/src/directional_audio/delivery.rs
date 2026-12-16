@@ -177,6 +177,11 @@ impl CueScheduler {
         &self.sent
     }
 
+    /// Whether the most recent snapshot used the early-onset allowance.
+    pub fn last_was_early(&self) -> bool {
+        self.last_was_early
+    }
+
     /// Whether a change is waiting for the rate cap. Keep offering (on a
     /// short timer if no audio is arriving) until this is false.
     pub fn has_pending(&self) -> bool {

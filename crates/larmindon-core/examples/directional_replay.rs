@@ -14,19 +14,20 @@
 //! `--recovery` (seconds), `--smoothing`, `--hold`, `--fade` (ms). `--rate` sets the sustained update cap in Hz
 //! (default 30). `--timeline PATH` writes every window's intensities.
 //!
-//! Delivery model, from the plan: intensities are quantized to `STEPS` visible
-//! levels and sent only when that changes; a new cue may go out early once,
-//! then every send waits a full interval. Brief peaks can't be lost between
-//! sends, because the analyzer holds every cue for at least `hold` ms.
+//! Border statistics use the live zone map and scheduler. The optional
+//! timeline retains the unquantized per-channel analyzer output.
 
 use larmindon_core::directional_audio::cues::{CueAnalyzer, CueParams};
+use larmindon_core::directional_audio::delivery::{
+    CueScheduler, DeliveryParams, Snapshot, ZoneLevels, ZoneMap, ZONE_COUNT,
+};
 use larmindon_core::directional_audio::layout::{ChannelMap, Speaker};
 use larmindon_core::directional_audio::levels::ChannelLevel;
 use std::error::Error;
 use std::io::{BufRead, BufWriter, Write};
 
-/// Visible brightness steps the border can show.
-const STEPS: f32 = 16.0;
+/// Snapshot order, matching the overlay.
+const ZONE_LABELS: [&str; ZONE_COUNT] = ["FL", "C", "FR", "SL", "SR", "BL", "BR"];
 
 struct Args {
     csv: String,
@@ -39,7 +40,7 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut csv = None;
     let mut params = CueParams::default();
-    let mut rate_hz = 30.0;
+    let mut rate_hz = DeliveryParams::default().max_hz;
     let mut timeline = None;
     let mut i = 0;
     while i < raw.len() {
@@ -66,7 +67,12 @@ fn parse_args() -> Result<Args, Box<dyn Error>> {
             "--recovery" => params.recovery_secs = num()?,
             "--hold" => params.hold_ms = num()?,
             "--fade" => params.fade_ms = num()?,
-            "--rate" => rate_hz = num()?,
+            "--rate" => {
+                rate_hz = num()?;
+                if !rate_hz.is_finite() || rate_hz < 1.0 {
+                    return Err("--rate must be finite and at least 1 Hz".into());
+                }
+            }
             "--timeline" => timeline = Some(value.clone()),
             _ => return Err(format!("unknown flag {flag}").into()),
         }
@@ -121,6 +127,37 @@ fn load(path: &str) -> Result<(ChannelMap, Windows), Box<dyn Error>> {
     Ok((map, windows))
 }
 
+/// Count each dark-to-lit transition separately, even if several zones
+/// light in the same snapshot. A delayed peak can outlive the input pulse.
+#[derive(Default)]
+struct DeliveryStats {
+    sends: u64,
+    early_sends: u64,
+    pending: [Option<f64>; ZONE_COUNT],
+    delays: Vec<f64>,
+}
+
+impl DeliveryStats {
+    fn offer(&mut self, scheduler: &mut CueScheduler, t: f64, levels: &ZoneLevels) {
+        for (i, &level) in levels.iter().enumerate() {
+            if level > 0.0 && scheduler.sent()[i] == 0 {
+                self.pending[i].get_or_insert(t);
+            }
+        }
+        if let Some(snapshot) = scheduler.offer(t, levels) {
+            self.sends += 1;
+            self.early_sends += u64::from(scheduler.last_was_early());
+            for (i, value) in snapshot.into_iter().enumerate() {
+                if value > 0 {
+                    if let Some(start) = self.pending[i].take() {
+                        self.delays.push(t - start);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 struct ZoneStats {
     onsets: u32,
@@ -134,22 +171,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (map, windows) = load(&args.csv)?;
     let p = args.params;
     let labels = map.labels();
-    let n = labels.len();
     let mut analyzer = CueAnalyzer::new(&map, p);
+    let zones = ZoneMap::new(&map);
+    let mut scheduler = CueScheduler::new(DeliveryParams {
+        max_hz: args.rate_hz,
+        ..DeliveryParams::default()
+    });
+    let mut delivery = DeliveryStats::default();
 
-    let mut stats = vec![ZoneStats::default(); n];
+    let mut stats = vec![ZoneStats::default(); ZONE_COUNT];
     let mut any_lit = 0u64;
     let mut multi_lit = 0u64;
-
-    // Delivery simulation.
-    let interval_ms = 1000.0 / args.rate_hz;
-    let mut sent = vec![0u8; n];
-    let mut next_allowed_ms = 0.0f32;
-    let mut last_was_early = false;
-    let mut sends = 0u64;
-    let mut early_sends = 0u64;
-    let mut pending_onset_at: Option<f32> = None;
-    let mut first_cue_delays = Vec::new();
 
     let mut timeline = match &args.timeline {
         Some(path) => {
@@ -161,26 +193,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let mut analysis_time = std::time::Duration::ZERO;
-    let mut prev = vec![0.0f32; n];
+    let mut prev = Snapshot::default();
     for (wi, levels) in windows.iter().enumerate() {
-        let t = wi as f32 * p.window_ms;
+        let t = wi as f64 * p.window_ms as f64;
         let started = std::time::Instant::now();
-        let out = analyzer.process_window(levels).to_vec();
+        let out = analyzer.process_window(levels);
         analysis_time += started.elapsed();
+        let zone_levels = zones.apply(out, &[false; ZONE_COUNT]);
+        delivery.offer(&mut scheduler, t, &zone_levels);
+        let shown = *scheduler.sent();
 
         let mut lit_now = 0;
-        let mut onset = false;
-        for ch in 0..n {
+        for ch in 0..ZONE_COUNT {
             let z = &mut stats[ch];
-            if out[ch] > 0.0 {
+            if shown[ch] > 0 {
                 lit_now += 1;
                 z.lit_windows += 1;
                 z.current_ms += p.window_ms;
-                if prev[ch] == 0.0 {
+                if prev[ch] == 0 {
                     z.onsets += 1;
-                    onset = true;
                 }
-            } else if prev[ch] > 0.0 {
+            } else if prev[ch] > 0 {
                 z.episodes_ms.push(z.current_ms);
                 z.current_ms = 0.0;
             }
@@ -191,33 +224,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         if lit_now > 1 {
             multi_lit += 1;
         }
-        if onset && pending_onset_at.is_none() {
-            pending_onset_at = Some(t);
-        }
-
-        let q: Vec<u8> = out.iter().map(|v| (v * STEPS).round() as u8).collect();
-        if q != sent {
-            let regular = t >= next_allowed_ms;
-            let early = !regular && onset && !last_was_early;
-            if regular || early {
-                sends += 1;
-                if early {
-                    early_sends += 1;
-                }
-                last_was_early = early;
-                next_allowed_ms = t + interval_ms;
-                sent = q;
-                if let Some(at) = pending_onset_at.take() {
-                    first_cue_delays.push(t - at);
-                }
-            }
-        }
 
         if let Some(w) = timeline.as_mut() {
             let row: Vec<String> = out.iter().map(|v| format!("{v:.3}")).collect();
             writeln!(w, "{t},{}", row.join(","))?;
         }
-        prev = out;
+        prev = shown;
     }
     if let Some(mut w) = timeline {
         w.flush()?;
@@ -246,7 +258,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         p.fade_ms
     );
     println!("\nZone   cues/min  lit %  median lit ms  p90 lit ms");
-    for (ch, label) in labels.iter().enumerate() {
+    for (ch, label) in ZONE_LABELS.iter().enumerate() {
         let z = &mut stats[ch];
         if z.current_ms > 0.0 {
             z.episodes_ms.push(z.current_ms);
@@ -273,22 +285,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         100.0 * any_lit as f32 / total,
         100.0 * multi_lit as f32 / total
     );
-    first_cue_delays.sort_by(|a, b| a.total_cmp(b));
-    let delay = |q: f32| -> f32 {
-        if first_cue_delays.is_empty() {
+    delivery.delays.sort_by(f64::total_cmp);
+    let delay = |q: f64| -> f64 {
+        if delivery.delays.is_empty() {
             0.0
         } else {
-            first_cue_delays[((first_cue_delays.len() - 1) as f32 * q) as usize]
+            delivery.delays[((delivery.delays.len() - 1) as f64 * q) as usize]
         }
     };
     println!(
-        "Border updates at a {} Hz cap: {:.1}/s on average ({} early for new cues); \
-         new cue to send: median {:.0} ms, p95 {:.0} ms (analysis side only).",
+        "Border updates at a {} Hz cap: {:.1}/s on average ({} total, {} early for new cues). \
+         New cue to send: median {:.0} ms, p95 {:.0} ms, max {:.0} ms (scheduler only).",
         args.rate_hz,
-        sends as f32 / secs,
-        early_sends,
+        delivery.sends as f32 / secs,
+        delivery.sends,
+        delivery.early_sends,
         delay(0.5),
-        delay(0.95)
+        delay(0.95),
+        delay(1.0)
     );
     println!(
         "Analysis cost: {:.2} us per 10 ms window ({:.4}% of one core).",
@@ -299,4 +313,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("Wrote per-window intensities to {path}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_tracks_simultaneous_onsets_and_a_buffered_pulse() {
+        let mut stats = DeliveryStats::default();
+        let mut scheduler = CueScheduler::new(DeliveryParams::default());
+        let mut levels = [0.0; ZONE_COUNT];
+        levels[0] = 0.001;
+        levels[1] = 0.5;
+        stats.offer(&mut scheduler, 0.0, &levels);
+        assert_eq!(scheduler.sent()[0], 1);
+        levels[2] = 0.5;
+        stats.offer(&mut scheduler, 10.0, &levels);
+        levels[3] = 1.0;
+        stats.offer(&mut scheduler, 20.0, &levels);
+        levels[3] = 0.0;
+        stats.offer(&mut scheduler, 50.0, &levels);
+        assert_eq!(stats.sends, 3);
+        assert_eq!(stats.early_sends, 1);
+        assert_eq!(stats.delays, [0.0, 0.0, 0.0, 30.0]);
+    }
 }
