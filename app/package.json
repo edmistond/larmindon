@@ -13,6 +13,8 @@
     "tauri:webgpu": "tauri build --config src-tauri/webgpu.conf.json --features webgpu --bundles app",
     "tauri:webgpu:full": "tauri build --config src-tauri/webgpu.conf.json --features webgpu",
     "tauri:directml": "tauri build --features directml",
+    "tauri:exe": "tauri build --no-bundle",
+    "tauri:directml:exe": "tauri build --features directml --no-bundle",
     "tauri:directml:dev": "tauri dev --features directml"
   },
   "dependencies": {
