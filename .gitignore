@@ -1,3 +1,6 @@
+# Cargo workspace build output
+/target/
+
 .DS_Store
 larmindon_diag.sqlite
 larmindon_diag.sqlite-shm

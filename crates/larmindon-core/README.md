@@ -25,11 +25,13 @@ AudioEngine<E: EngineEventSink>
 
 ## Usage
 
-Add as a path dependency:
+This crate lives in the larmindon workspace at `crates/larmindon-core`. A
+frontend elsewhere in the workspace adds it as a path dependency (from
+`app/src-tauri`, for example):
 
 ```toml
 [dependencies]
-larmindon-core = { path = "../larmindon-core" }
+larmindon-core = { path = "../../crates/larmindon-core" }
 ```
 
 Implement `EngineEventSink` for your UI framework:

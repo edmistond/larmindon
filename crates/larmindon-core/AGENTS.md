@@ -21,7 +21,9 @@ settings logic.
 
 ## Verification
 
-Run from this directory:
+This crate is a member of the larmindon Cargo workspace; see the repo root
+`AGENTS.md` for repo-wide rules. Run from this directory (Cargo finds the
+workspace, and build output goes to the root `target/`):
 
 ```sh
 cargo fmt

@@ -13,16 +13,18 @@ Uses Nemotron streaming ASR via parakeet-rs.
 
 ## Source Control
 
-Use Git for source control. `larmindon` and `larmindon-core` are separate Git
-repositories; run Git commands from the repository you intend to change.
+Use Git for source control. This is a single repository holding a Cargo
+workspace: the Tauri app in `app/src-tauri` and the engine library in
+`crates/larmindon-core`. The standalone `larmindon-core` repository on GitHub is
+archived; its history was merged in here.
 
 ## Committing Changes
 
 Keep commits focused so a change can be reviewed or reverted independently.
 
-Before committing, make sure to run `cargo fmt` and `cargo clippy --fix` against
-`app/src-tauri` - address any changes recommended by clippy, if it cannot apply
-an automatic fix.
+Before committing, make sure to run `cargo fmt --all` and
+`cargo clippy --workspace --fix` from the repo root - address any changes
+recommended by clippy, if it cannot apply an automatic fix.
 
 ### Git Commits
 - Do not add 'Assisted-by' lines; use only the standard 'Co-authored-by' trailer
@@ -38,10 +40,13 @@ npm run tauri:webgpu   # macOS WebGPU release bundle with libwebgpu_dawn.dylib
 npm run tauri:webgpu:full # macOS WebGPU full bundle set
 ```
 
-Rust-only check (faster when not touching frontend):
+Rust-only check (faster when not touching frontend), from the repo root:
 ```sh
-cd app/src-tauri && cargo check
+cargo check --workspace
 ```
+
+Build output for both crates goes to the workspace `target/` at the repo root,
+not `app/src-tauri/target/`.
 
 ## Setup Requirements
 
@@ -67,7 +72,7 @@ cd app/src-tauri && cargo check
 
 - Frontend: `npm test` in `app/` (vitest; `transcriptStore.test.ts`).
 - Engine/ASR: `cargo test` and `bash testdata/check_regression.sh` in
-  `larmindon-core` (see its AGENTS.md for when the gate is required).
+  `crates/larmindon-core` (see its AGENTS.md for when the gate is required).
 - End to end: run the app and check live transcription, then query
   `~/.config/larmindon/larmindon_diag.sqlite` for timing/events data.
 
@@ -103,14 +108,14 @@ without bundling that dylib into `Contents/Frameworks`.
 
 Note: GPU acceleration is experimental; CPU inference is default. A new execution
 provider needs a feature flag in both `app/src-tauri/Cargo.toml` and
-`larmindon-core/Cargo.toml`, and must then be wired up in
-`larmindon-core/src/asr/nemotron.rs` via `ExecutionConfig::with_execution_provider()`
+`crates/larmindon-core/Cargo.toml`, and must then be wired up in
+`crates/larmindon-core/src/asr/nemotron.rs` via `ExecutionConfig::with_execution_provider()`
 behind a `#[cfg(feature = "...")]` block — the feature flag alone only makes the
 provider available at compile time.
 
 ## Platform Gotchas
 
-- **macOS**: Uses CPAL/CoreAudio output monitors for native system audio capture on macOS 14.6+; BlackHole/Loopback remain useful fallbacks for older macOS versions or custom routing. Since macOS 15 the tap is gated by `kTCCServiceAudioCapture`, which is only grantable to an app bundle declaring `NSAudioCaptureUsageDescription`. **`tauri dev` therefore cannot capture output devices** (the request is attributed to the launching terminal), and a *denied* tap delivers all-zero samples rather than an error. `larmindon-core/src/audio_capture/macos_tap.rs` holds the pre-flight check and the silence watchdog's messages; see README "Platform notes → macOS".
+- **macOS**: Uses CPAL/CoreAudio output monitors for native system audio capture on macOS 14.6+; BlackHole/Loopback remain useful fallbacks for older macOS versions or custom routing. Since macOS 15 the tap is gated by `kTCCServiceAudioCapture`, which is only grantable to an app bundle declaring `NSAudioCaptureUsageDescription`. **`tauri dev` therefore cannot capture output devices** (the request is attributed to the launching terminal), and a *denied* tap delivers all-zero samples rather than an error. `crates/larmindon-core/src/audio_capture/macos_tap.rs` holds the pre-flight check and the silence watchdog's messages; see README "Platform notes → macOS".
 - **Linux**: Uses PipeWire by default; falls back to CPAL with `LARMINDON_AUDIO_BACKEND=cpal`.
 
 ## Architecture Quick Reference
@@ -132,10 +137,10 @@ Main thread (Tauri)
 
 | File | Purpose |
 |------|---------|
-| `../larmindon-core/src/audio_engine.rs` | Core processing loop, VAD + ASR orchestration, diagnostics logging |
-| `../larmindon-core/src/vad.rs` | Silero VAD wrapper with speech/silence state machine |
+| `crates/larmindon-core/src/audio_engine.rs` | Core processing loop, VAD + ASR orchestration, diagnostics logging |
+| `crates/larmindon-core/src/vad.rs` | Silero VAD wrapper with speech/silence state machine |
 | `app/src-tauri/src/lib.rs` | Tauri setup, command handlers, engine thread spawn |
-| `../larmindon-core/src/settings.rs` | Settings persistence, env var overrides, validation |
+| `crates/larmindon-core/src/settings.rs` | Settings persistence, env var overrides, validation |
 | `app/src/App.tsx` | Main frontend (device selector, transcript display) |
 | `app/src/Preferences.tsx` | Preferences window (model path, chunk size, Nemotron language and diarization, fonts, theme) |
 

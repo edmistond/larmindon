@@ -19,7 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.6.1", features = [] }
 
 [dependencies]
-larmindon-core = { git = "https://github.com/edmistond/larmindon-core.git", branch = "main" }
+larmindon-core = { path = "../../crates/larmindon-core" }
 # Held at 2.11 (wry 0.55, tao 0.35). With Tauri 2.13 (wry 0.58, tao 0.38)
 # the transparent caption overlay on Windows paints opaque grey blocks over
 # its content. Pinned exactly, with tauri-runtime-wry, so `cargo update`
@@ -52,6 +52,3 @@ migraphx = ["larmindon-core/migraphx"]
 pipewire = ["larmindon-core/pipewire"]
 cpal = ["larmindon-core/cpal"]
 fontconfig = ["dep:fontconfig"]
-
-[patch."https://github.com/edmistond/larmindon-core.git"]
-larmindon-core = { path = "../../../larmindon-core" }

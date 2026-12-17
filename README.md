@@ -293,7 +293,7 @@ chmod +x appimagetool-x86_64.AppImage
 
 # Package the AppDir (--appimage-extract-and-run avoids the FUSE requirement)
 ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
-  app/src-tauri/target/release/bundle/appimage/larmindon.AppDir \
+  target/release/bundle/appimage/larmindon.AppDir \
   larmindon-x86_64.AppImage
 ```
 
